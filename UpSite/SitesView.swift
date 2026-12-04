@@ -117,6 +117,16 @@ struct SitesView: View {
             .sheet(item: $addTo) { t in AddSiteView(packageId: t.packageId) }
             .sheet(isPresented: $joining) { JoinPackageView() }
             .task { if !store.loadedOnce { await store.refresh() } }
+            // Erişilemeyen site varken sunucu ona 30 sn'de bir bakıyor: uygulama açıkken sonucu kendiliğinden göster.
+            .task(id: store.downSites.map(\.id)) {
+                while !Task.isCancelled && !store.downSites.isEmpty {
+                    let now = Date().timeIntervalSince1970
+                    let wait = (floor(now / 30) + 1) * 30 + 8 - now   // kontrol bitsin diye birkaç sn sonra
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    if Task.isCancelled { break }
+                    await store.refresh()
+                }
+            }
             .onAppear {
                 // Ekran görüntüleri için: -UpSiteAdd
                 if ProcessInfo.processInfo.arguments.contains("-UpSiteAdd") { addTo = AddTarget(packageId: nil) }

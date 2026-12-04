@@ -181,6 +181,10 @@ struct SiteDetailView: View {
             Button(L.s("action.cancel"), role: .cancel) {}
         }
         .task(id: site.id) { await store.loadHistory(site) }
+        // Durum ya da son kontrol değişince (ör. kesintideki otomatik yenileme) olaylar ve çubuklar da tazelensin.
+        .onChange(of: "\(site.status)|\(site.lastCheckAt ?? 0)") { _ in
+            if !checking { Task { await store.loadHistory(site) } }
+        }
         .refreshable {
             await store.refresh()
             await store.loadHistory(site)
