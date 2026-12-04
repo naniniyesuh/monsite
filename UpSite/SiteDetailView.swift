@@ -65,7 +65,10 @@ struct SiteDetailView: View {
                     .buttonStyle(.plain)
                     .accessibilityHint(L.s("detail.intervalHint"))
                     fact(site.lastCheck.map { $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: L.locale)) } ?? "—", L.s("detail.last"))
-                    fact(site.nextCheck.map { $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: L.locale)) } ?? "—", L.s("detail.next"))
+                    fact(site.nextCheck.map {
+                        // Kesintide 30 sn'de bir bakıldığı için saniye de gösterilir (yoksa "Son kontrol"le aynı dakika görünür).
+                        $0.formatted(Date.FormatStyle(date: .omitted, time: site.displayStatus == .down ? .standard : .shortened, locale: L.locale))
+                    } ?? "—", L.s("detail.next"))
                 }
                 .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0))
                 .listRowBackground(Color.clear)
