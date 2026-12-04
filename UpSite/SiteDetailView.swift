@@ -36,7 +36,12 @@ struct SiteDetailView: View {
                         .font(.subheadline)
                         .foregroundStyle(Theme.accent)
                         if store.packages.count > 1, let pkg = store.package(site.packageId) {
-                            Label(pkg.name, systemImage: "square.stack.3d.up").font(.footnote).foregroundStyle(Theme.text3)
+                            // Label simgeyle yazı arasında geniş boşluk bırakıyordu
+                            HStack(spacing: 5) {
+                                Image(systemName: "square.stack.3d.up")
+                                Text(pkg.name)
+                            }
+                            .font(.footnote).foregroundStyle(Theme.text3)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,12 +49,14 @@ struct SiteDetailView: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(L.s("detail.openHint"))
                 .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
                 // Üstte biraz boşluk: grubun yuvarlak köşesi başlığın ilk harfini kesmesin.
                 .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 8, trailing: 4))
 
                 StatusHero(site: site)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
 
                 HStack(spacing: 8) {
                     Button { pickingInterval = true } label: {
