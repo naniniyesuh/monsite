@@ -69,11 +69,13 @@ struct SiteDetailView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0))
                 .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
 
                 if let ips = site.ips, !ips.isEmpty {
                     ResolvedIPCard(ips: ips, shares: summary?.ipShares ?? [])
                         .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
             }
 
