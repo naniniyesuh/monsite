@@ -23,7 +23,8 @@ enum DemoData {
         Site(id: id, packageId: pkg, url: url, name: name, intervalMin: interval, notifyDown: true, notifyUp: true, paused: paused,
              status: status, statusSince: ms(Date().addingTimeInterval(-sinceH * 3600)), lastCode: code, lastError: nil,
              lastCheckAt: paused ? nil : ms(lastTick), nextCheckAt: paused ? nil : ms(lastTick.addingTimeInterval(Double(interval * 60))),
-             recent: paused ? [] : r, createdAt: ms(Date().addingTimeInterval(-20 * 86_400)))
+             recent: paused ? [] : r, createdAt: ms(Date().addingTimeInterval(-20 * 86_400)),
+             ips: paused ? nil : (id == "d4" ? ["203.0.113.24"] : ["198.51.100.\(10 + (Int(id.dropFirst()) ?? 0))"]))
     }
 
     static func state() -> ([SitePackage], [Site], Date?) {
@@ -70,7 +71,11 @@ enum DemoData {
                 .init(at: ms(Date().addingTimeInterval(-20.5 * 3600)), kind: "down", code: nil, error: "timeout"),
             ]
         }
-        return SiteHistory(checks: checks, events: events)
+        // d4: GSLB ile iki IP arasında dağılan bir site
+        let ips: [SiteHistory.IPHit] = s.id == "d4"
+            ? [.init(ip: "198.51.100.14", hits: 1210), .init(ip: "203.0.113.24", hits: 806)]
+            : (s.ips ?? []).map { .init(ip: $0, hits: checks.count) }
+        return SiteHistory(checks: checks, events: events, ips: ips)
     }
 
     static func certs() -> [String: CertRecord] {

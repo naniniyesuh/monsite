@@ -26,6 +26,9 @@ final class SiteStore: ObservableObject {
     @Published private(set) var notificationsAllowed: Bool?
     /// Bildirime dokunulunca açılacak site
     @Published var openSiteId: String?
+    /// Site ayrıntısı için geçmiş özetleri (site kimliğine göre). Diskte saklanır: ayrıntı ekranı
+    /// boş ya da yarım bir halden değil, son bilinen haliyle açılır, sonra sessizce tazelenir.
+    @Published private(set) var histories: [String: SiteHistorySummary] = HistoryCache.load()
 
     let api = APIClient.shared
     let demo = ProcessInfo.processInfo.arguments.contains("-UpSiteDemo")
@@ -133,6 +136,8 @@ final class SiteStore: ObservableObject {
             do { try await api.deleteSite(site.id) } catch { lastError = error.localizedDescription; return }
         }
         sites.removeAll { $0.id == site.id }
+        histories[site.id] = nil
+        if !demo { HistoryCache.save(histories) }
         Prefs.shared.certExcluded.remove(site.id)
     }
 
@@ -150,6 +155,15 @@ final class SiteStore: ObservableObject {
     func history(_ site: Site) async -> SiteHistory? {
         if demo { return DemoData.history(for: site) }
         return try? await api.history(site.id)
+    }
+
+    /// Geçmişi getirir ve özetini saklar. Hata olursa eldeki özet korunur.
+    func loadHistory(_ site: Site) async {
+        guard let h = await history(site) else { return }
+        let summary = SiteHistorySummary(h)
+        guard histories[site.id] != summary else { return }
+        histories[site.id] = summary
+        if !demo { HistoryCache.save(histories) }
     }
 
     // MARK: Paketler
@@ -206,6 +220,8 @@ final class SiteStore: ObservableObject {
         let gone = Set(sites(in: pkg).map(\.id))
         packages.removeAll { $0.id == pkg.id }
         sites.removeAll { gone.contains($0.id) }
+        for id in gone { histories[id] = nil }
+        if !demo { HistoryCache.save(histories) }
     }
 
     func admin() async throws -> AdminState {
@@ -216,7 +232,13 @@ final class SiteStore: ObservableObject {
 
     func clearHistory() async -> Bool {
         if demo { return true }
-        do { try await api.clearHistory(); await refresh(); return true } catch { lastError = error.localizedDescription; return false }
+        do {
+            try await api.clearHistory()
+            histories = [:]
+            HistoryCache.save([:])
+            await refresh()
+            return true
+        } catch { lastError = error.localizedDescription; return false }
     }
 
     func deleteAllData() async -> Bool {
@@ -226,6 +248,8 @@ final class SiteStore: ObservableObject {
         api.resetIdentity()
         sites = []
         packages = []
+        histories = [:]
+        HistoryCache.save([:])
         isAdmin = false
         lastCronAt = nil
         CertStore.shared.clear()
@@ -305,5 +329,23 @@ final class SiteStore: ObservableObject {
         } catch {
             return (false, error.localizedDescription)
         }
+    }
+}
+
+/// Geçmiş özetlerinin disk önbelleği (Caches klasöründe; silinirse yalnızca ilk açılış yeniden yüklenir).
+enum HistoryCache {
+    private static var url: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("site-history.json")
+    }
+
+    static func load() -> [String: SiteHistorySummary] {
+        if ProcessInfo.processInfo.arguments.contains("-UpSiteDemo") { return [:] }
+        guard let url, let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: SiteHistorySummary].self, from: data)) ?? [:]
+    }
+
+    static func save(_ value: [String: SiteHistorySummary]) {
+        guard let url, let data = try? JSONEncoder().encode(value) else { return }
+        try? data.write(to: url, options: .atomic)
     }
 }

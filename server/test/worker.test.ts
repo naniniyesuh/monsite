@@ -91,6 +91,9 @@ interface Harness {
   db: FakeD1;
   pushes: { token: string; host: string; headers: Record<string, string>; body: any }[];
   siteStatus: Map<string, number | "timeout">;
+  /** DNS yanıtları: her sorguda sıradaki yanıt döner (GSLB taklidi); yoksa 192.0.2.1 */
+  dns: Map<string, string[][]>;
+  probes: { host: string; at: number }[];
   fetchFn: (input: string, init?: RequestInit) => Promise<Response>;
   waits: Promise<unknown>[];
   apnsStatus: { code: number; reason?: string };
@@ -102,7 +105,7 @@ async function harness(): Promise<Harness> {
   const db = new FakeD1();
   const { pem } = await p8Pair();
   const h: Harness = {
-    db, pushes: [], siteStatus: new Map(), waits: [], apnsStatus: { code: 200 },
+    db, pushes: [], siteStatus: new Map(), dns: new Map(), probes: [], waits: [], apnsStatus: { code: 200 },
     env: { DB: db, APNS_KEY: pem, APNS_KEY_ID: "KEYID12345", APNS_TEAM_ID: "TEAMID1234", APNS_TOPIC: "studio.alpp.monsite", INTERNAL_KEY: "k".repeat(24) },
     fetchFn: async () => new Response(null),
   };
@@ -115,6 +118,16 @@ async function harness(): Promise<Harness> {
       const st = h.apnsByHost?.[u.hostname] ?? h.apnsStatus;
       return new Response(st.reason ? JSON.stringify({ reason: st.reason }) : null, { status: st.code });
     }
+    if (u.hostname === "cloudflare-dns.com") {
+      const name = u.searchParams.get("name") as string;
+      const list = h.dns.get(name);
+      let ips = ["192.0.2.1"];
+      if (list) { ips = list.shift() as string[]; list.push(ips); }
+      if (u.searchParams.get("type") !== "A") ips = [];
+      const Answer = [{ name, type: 5, data: "gslb.example.net." }, ...ips.map((data) => ({ name, type: 1, data }))];
+      return Response.json({ Status: 0, Answer });
+    }
+    h.probes.push({ host: u.hostname, at: Date.now() });
     const s = h.siteStatus.get(u.hostname) ?? 200;
     if (s === "timeout") { const e = new Error("The operation was aborted due to timeout"); e.name = "TimeoutError"; throw e; }
     return new Response("ok", { status: s });
@@ -181,7 +194,7 @@ test("kesinti ve düzelme: bildirimler, olaylar ve geçmiş", async () => {
   assert.equal(p.headers["apns-push-type"], "alert");
   assert.match(p.headers.authorization, /^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
   assert.equal(p.body.aps.alert.title, "Mağaza erişilemiyor");
-  assert.equal(p.body.aps.alert.body, "HTTP 503 · 14:15 kontrolünde, 3 denemede yanıt alınamadı.");
+  assert.equal(p.body.aps.alert.body, "HTTP 503 · 14:15 kontrolünde, 6 denemede yanıt alınamadı.");
   assert.equal(p.body.aps.sound, "default");
   assert.equal(p.body.siteId, site.id);
 
@@ -219,7 +232,7 @@ test("zaman aşımı, sessiz saat, İngilizce ve geçersiz jeton", async () => {
   const p = h.pushes[0];
   assert.equal(p.host, "api.push.apple.com");
   assert.equal(p.body.aps.alert.title, "api.example.com is down");
-  assert.equal(p.body.aps.alert.body, "Timed out · 14:30 check.");
+  assert.equal(p.body.aps.alert.body, "Timed out · 14:30 check, no response after 2 attempts.", "tekrar deneme 0 olsa da iki tur yapılır");
   assert.equal(p.body.aps["interruption-level"], "passive");
   assert.equal(p.body.aps.sound, undefined);
   const dev = h.db.db.prepare("SELECT apns_token FROM devices").get() as { apns_token: string | null };
@@ -252,8 +265,8 @@ test("gruplara bölme ve kendini çağırma", async () => {
   const before = h.db.count("runs");
   const r = await tick(h, "2026-11-19T11:15:00Z");
   assert.equal(r.due, 25);
-  assert.equal(r.batches, 3, "denemeler 2 iken site başı maliyet 4 → 10'arlı gruplar");
-  assert.equal(selfCalls, 3);
+  assert.equal(r.batches, 5, "denemeler 2 iken site başı maliyet 8 (2 tur × 3 deneme + DNS + bildirim) → 5'erli gruplar");
+  assert.equal(selfCalls, 5);
   assert.equal(h.db.count("runs") - before, 1, "aynı dakikadaki gruplar tek satırda birleşir");
   const st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:16:00Z"))).json;
   assert.ok(st.sites.every((s: any) => s.lastCheckAt === T("2026-11-19T11:15:00Z")));
@@ -264,8 +277,10 @@ test("gruplara bölme ve kendini çağırma", async () => {
 
 test("makeBatches maliyet hesabı", () => {
   const job = (retries: number, members = 1) => ({ site: { id: "x" }, pkg: { retries }, members }) as unknown as CheckJob;
-  assert.equal(makeBatches(Array.from({ length: 45 }, () => job(0))).length, 3);
-  assert.equal(makeBatches(Array.from({ length: 10 }, () => job(3))).length, 2);
+  assert.equal(makeBatches(Array.from({ length: 45 }, () => job(0))).length, 5);
+  const down = { site: { id: "x", status: "down" }, pkg: { retries: 3 }, members: 1 } as unknown as CheckJob;
+  assert.equal(makeBatches(Array.from({ length: 13 }, () => down)).length, 1, "kesintideki sitede tekrar deneme yok");
+  assert.equal(makeBatches(Array.from({ length: 10 }, () => job(3))).length, 3);
   assert.equal(makeBatches(Array.from({ length: 4 }, () => job(2, 20))).length, 4, "kalabalık pakette her site kendi grubunda");
 });
 
@@ -448,4 +463,116 @@ test("geçiş 0003: mevcut siteler kişisel pakete taşınır, geçmiş ve terci
   // Cihaz silinince ortak paketteki siteleri artık otomatik silinmez (CASCADE kalktı)
   db.db.exec("DELETE FROM devices WHERE id = 'd1'");
   assert.equal(db.count("sites"), 3);
+});
+
+test("çözülen IP ve GSLB dağılımı", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  h.dns.set("gslb.example.com", [["198.51.100.1"], ["203.0.113.7"], ["198.51.100.1"], ["198.51.100.1"], ["203.0.113.7"]]);
+  const site = (await call(h, "POST", "/v1/sites", { url: "gslb.example.com", intervalMin: 15 })).json;
+  // Siteyi eklerken yapılan ilk kontrol 1. yanıtı aldı; dört kez "şimdi kontrol et".
+  const seen: string[][] = [];
+  for (let i = 0; i < 4; i++) {
+    const r = await call(h, "POST", `/v1/sites/${site.id}/check`, undefined, T("2026-11-19T11:20:00Z") + i * 1000);
+    seen.push(r.json.ips);
+  }
+  assert.deepEqual(seen, [["203.0.113.7"], ["198.51.100.1"], ["198.51.100.1"], ["203.0.113.7"]], "her kontrolde o anki yanıt");
+  const hist = (await call(h, "GET", `/v1/sites/${site.id}/history?days=7`, undefined, T("2026-11-19T11:21:00Z"))).json;
+  assert.deepEqual(hist.ips, [{ ip: "198.51.100.1", hits: 3 }, { ip: "203.0.113.7", hits: 2 }]);
+  const st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:21:00Z"))).json;
+  assert.deepEqual(st.sites[0].ips, ["203.0.113.7"]);
+
+  // Birden fazla A kaydı sırasıyla döner; dağılımda ilk IP sayılır.
+  h.dns.set("gslb.example.com", [["203.0.113.7", "198.51.100.1"]]);
+  const multi = (await call(h, "POST", `/v1/sites/${site.id}/check`, undefined, T("2026-11-19T11:22:00Z"))).json;
+  assert.deepEqual(multi.ips, ["203.0.113.7", "198.51.100.1"]);
+
+  assert.equal((await call(h, "DELETE", `/v1/sites/${site.id}`)).status, 200);
+  assert.equal(h.db.count("ip_hits"), 0, "site silinince IP sayaçları da silinir");
+});
+
+test("kesintide 30 saniyede bir kontrol, tek bildirim", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), lang: "tr", tz: "Europe/Istanbul", retries: 2 });
+  const site = (await call(h, "POST", "/v1/sites", { url: "slow.example.com", name: "Saatlik", intervalMin: 60 })).json;
+
+  h.siteStatus.set("slow.example.com", 502);
+  h.probes = [];
+  const r1 = await tick(h, "2026-11-19T12:00:00Z");
+  assert.equal(r1.due, 1);
+  assert.equal(h.probes.length, 2 * 3 + 1, "kesinti iki tam turla (2 × 3 deneme) doğrulandı, 30 sn sonra tek deneme");
+  assert.equal(h.pushes.length, 1, "kesinti bildirimi bir kez");
+
+  // Sıklık 1 saat olsa da kesinti sürerken her dakika (ve 30. saniyede) bakılır, bildirim tekrarlanmaz.
+  h.probes = [];
+  const r2 = await tick(h, "2026-11-19T12:01:00Z");
+  assert.equal(r2.due, 1);
+  assert.equal(h.probes.length, 2, "dakika başı + 30. saniye, tekrar deneme yok");
+  assert.equal(h.pushes.length, 1);
+
+  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T12:01:40Z"))).json;
+  assert.equal(st.sites[0].nextCheckAt, T("2026-11-19T12:02:00Z"), "kesintide sonraki kontrol 30 sn içinde");
+
+  // 12:02'de hâlâ kapalı, 30. saniyede düzeliyor: düzelme 12:02:30'da yakalanır.
+  let calls = 0;
+  const base = h.fetchFn;
+  // Dakika başı yoklaması 502 döner, ardından site düzelir; 30. saniye yoklaması 200 alır.
+  h.fetchFn = async (input, init) => {
+    const res = await base(input, init);
+    if (new URL(input).hostname === "slow.example.com" && ++calls === 1) h.siteStatus.set("slow.example.com", 200);
+    return res;
+  };
+  await tick(h, "2026-11-19T12:02:00Z");
+  assert.equal(h.pushes.length, 2);
+  assert.equal(h.pushes[1].body.aps.alert.title, "Saatlik tekrar erişilebilir");
+  const ev = h.db.db.prepare("SELECT at, kind FROM events ORDER BY at").all() as { at: number; kind: string }[];
+  assert.deepEqual(ev.map((e) => [e.kind, e.at]), [["down", T("2026-11-19T12:00:00Z")], ["up", T("2026-11-19T12:02:30Z")]]);
+
+  // Düzeldikten sonra normal sıklığa döner.
+  h.fetchFn = base;
+  assert.equal((await tick(h, "2026-11-19T12:03:00Z")).due, 0);
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T12:03:10Z"))).json;
+  assert.equal(st.sites[0].nextCheckAt, T("2026-11-19T13:00:00Z"));
+  assert.equal(site.intervalMin, 60);
+});
+
+test("tek turluk aksama bildirim üretmez: ikinci tur başarılıysa site açık sayılır", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), retries: 2 });
+  await call(h, "POST", "/v1/sites", { url: "blip.example.com", intervalMin: 15 });
+  const base = h.fetchFn;
+  let n = 0;
+  h.fetchFn = async (input, init) => {
+    if (new URL(input).hostname === "blip.example.com") {
+      n += 1;
+      h.siteStatus.set("blip.example.com", n <= 3 ? 503 : 200); // ilk tur (3 deneme) başarısız, ikinci tur başarılı
+    }
+    return base(input, init);
+  };
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(n, 4, "ikinci turun ilk denemesi başarılı");
+  assert.equal(h.pushes.length, 0);
+  assert.equal(h.db.count("events"), 0);
+  const st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:16:00Z"))).json;
+  assert.equal(st.sites[0].status, "up");
+});
+
+test("uzun süren kontrol bir sonraki dakikayla çakışırsa tek bildirim", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), retries: 2 });
+  await call(h, "POST", "/v1/sites", { url: "lap.example.com", intervalMin: 2 });
+  h.siteStatus.set("lap.example.com", 500);
+  const ctx = { waitUntil: (p: Promise<unknown>) => { h.waits.push(p); } };
+  const opts = { fetchFn: h.fetchFn, retryWaitMs: 0, outageRecheckMs: 0 };
+  // Önceki dakikanın kontrolü bitmeden yenisi başladı: ikisi de siteyi "açık" okudu, ikisi de kapalı buldu.
+  await Promise.all([
+    scheduled(h.env, ctx, T("2026-11-19T11:16:00Z"), opts),
+    scheduled(h.env, ctx, T("2026-11-19T11:16:00Z") + 1000, opts),
+  ]);
+  await Promise.all(h.waits.splice(0));
+  assert.equal(h.pushes.length, 1);
+  assert.equal(h.db.count("events"), 1);
 });

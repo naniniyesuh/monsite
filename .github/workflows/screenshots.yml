@@ -2,6 +2,11 @@ name: Screenshots
 
 on:
   workflow_dispatch:
+    inputs:
+      check:
+        description: "Kontrol görüntüleri de çek (mağazaya yüklenmez): IP dağılımı, ayrıntının alt kısmı"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -58,6 +63,10 @@ jobs:
             run $lang 03-sertifikalar 15 -UpSiteTab certs
             run $lang 04-ayarlar 15 -UpSiteTab settings
             run $lang 05-ekle 15 -UpSiteAdd -UpSiteAddInterval 3
+            if [ "${{ inputs.check }}" = "true" ]; then
+              run $lang 90-kontrol-ip-dagilimi 15 -UpSiteOpenSite d4
+              run $lang 91-kontrol-acik-site 15 -UpSiteOpenSite d2
+            fi
           done
           ls -la shots
           mkdir -p crash && cp ~/Library/Logs/DiagnosticReports/UpSite* crash/ 2>/dev/null || true

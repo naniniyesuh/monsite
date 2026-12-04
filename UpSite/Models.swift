@@ -24,6 +24,8 @@ struct Site: Identifiable, Codable, Hashable {
     /// En yeni başta: [zaman(ms), kod]; kod -1 = bağlantı kurulamadı
     var recent: [[Double]]
     var createdAt: Double
+    /// Son kontrolde alan adının çözüldüğü IP'ler (DNS yanıtındaki sırayla; ilk IP'ye bağlanılır). 2.2 öncesi sunucuda yok.
+    var ips: [String]? = nil
 
     var displayStatus: SiteStatus {
         if paused { return .paused }
@@ -36,7 +38,15 @@ struct Site: Identifiable, Codable, Hashable {
     var since: Date? { statusSince.map { Date(timeIntervalSince1970: $0 / 1000) } }
     var lastCheck: Date? { lastCheckAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
     /// Sonraki planlı kontrol; sunucuyla aynı kuralla yerelde hesaplanır, böylece uygulama açıkken eskimez.
-    var nextCheck: Date? { paused ? nil : CheckInterval.upcoming(intervalMin, count: 1).first }
+    /// Kesinti sürerken sunucu sıklıktan bağımsız olarak 30 saniyede bir bakar.
+    var nextCheck: Date? {
+        if paused { return nil }
+        if displayStatus == .down {
+            let now = Date().timeIntervalSince1970
+            return Date(timeIntervalSince1970: (floor(now / 30) + 1) * 30)
+        }
+        return CheckInterval.upcoming(intervalMin, count: 1).first
+    }
 
     /// Çubuklar için eskiden yeniye sonuçlar
     var recentOK: [Bool?] {
@@ -123,9 +133,15 @@ struct SiteHistory: Codable {
         var error: String?
         var date: Date { Date(timeIntervalSince1970: at / 1000) }
     }
+    struct IPHit: Codable, Hashable {
+        var ip: String
+        var hits: Int
+    }
     /// [zaman(ms), kod]
     var checks: [[Double]]
     var events: [Event]
+    /// Her IP'nin kontrollerde kaç kez ilk sırada döndüğü (çoktan aza). 2.2 öncesi sunucuda yok.
+    var ips: [IPHit]? = nil
 
     var okValues: [Bool?] {
         checks.reversed().map { p in
@@ -138,6 +154,37 @@ struct SiteHistory: Codable {
         let v = okValues.compactMap { $0 }
         guard !v.isEmpty else { return nil }
         return Double(v.filter { $0 }.count) / Double(v.count) * 100
+    }
+}
+
+/// Site ayrıntısında gösterilenler: geçmişin özeti. Saklanır, böylece ekran her açılışta son bilinen haliyle başlar.
+struct SiteHistorySummary: Codable, Equatable {
+    static let barCount = 48
+
+    var uptimePercent: Double?
+    var total: Int
+    var failed: Int
+    /// Son `barCount` kontrol, eskiden yeniye
+    var bars: [Bool?]
+    var events: [SiteHistory.Event]
+    var ips: [SiteHistory.IPHit]
+
+    init(_ h: SiteHistory) {
+        let v = h.okValues.compactMap { $0 }
+        uptimePercent = h.uptimePercent
+        total = v.count
+        failed = v.filter { !$0 }.count
+        bars = Array(h.okValues.suffix(Self.barCount))
+        events = h.events
+        ips = h.ips ?? []
+    }
+
+    /// IP dağılımı yüzdeleriyle; tek IP varsa boş (gösterilecek bir dağılım yok).
+    var ipShares: [(ip: String, percent: Double)] {
+        guard ips.count > 1 else { return [] }
+        let all = Double(ips.reduce(0) { $0 + $1.hits })
+        guard all > 0 else { return [] }
+        return ips.map { ($0.ip, Double($0.hits) / all * 100) }
     }
 }
 

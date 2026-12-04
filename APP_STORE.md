@@ -128,6 +128,32 @@ Değişen: paket davet bağlantısı (https://alpp.studio/upsite/join/?k=…). U
 
 ---
 
+## 1e. Sürüm 2.2 (7)
+
+Değişenler: site ayrıntısında çözülen IP ve (GSLB gibi değişen yanıtlarda) son 7 günlük IP dağılımı; kesinti sürerken sıklıktan bağımsız 30 saniyede bir kontrol; kesinti ancak iki tam tur başarısız olunca ilan edilir (tek seferlik aksamalar bildirim üretmez); Siteler ekranındaki "Son kontrol" satırı kaldırıldı; site ayrıntısı son bilinen haliyle açılıyor; köşe kırpılması düzeltmeleri.
+
+1. **Sunucu** önce yayına alınır (eski sürümlerle uyumlu; `0004_ips.sql` geçişi dağıtımda uygulanır).
+2. Derleme 2.2 (7) yüklenir, aşağıdaki yeniliklerle incelemeye gönderilir.
+3. 2.2 App Store'da yayınlanınca sunucuda `MIN_APP_BUILD = "7"` yapılıp dağıtılır; eski sürümler açılışta "Güncelleme gerekli" ekranını görür. **Yayından önce yapılmamalı**: güncelleme henüz mağazada olmadığı için kullanıcılar kilitli kalır.
+
+**Bu sürümdeki yenilikler**
+```
+• Site ayrıntısında, kontrol sırasında çözülen IP adresi. Birden fazla IP dönen sitelerde (ör. GSLB) son 7 günde hangi IP'nin ne oranda döndüğü de görünür.
+• Bir site erişilemez olunca, sıklığı ne olursa olsun 30 saniyede bir kontrol edilir; düzeldiği an fark edilir. Bildirim yine yalnızca bir kez gelir.
+• Daha az yanlış alarm: kesinti, kontrol iki tam tur üst üste başarısız olunca bildirilir.
+• Site ayrıntısı artık son bilinen haliyle açılıyor; küçük görsel düzeltmeler.
+```
+
+**What's New**
+```
+• Site details now show the IP address resolved during the check. For sites that return more than one IP (e.g. GSLB), you also see how often each IP was returned over the last 7 days.
+• When a site goes down, it's checked every 30 seconds regardless of its interval, so recovery is noticed right away. You still get a single notification.
+• Fewer false alarms: an outage is reported only after two full rounds of checks fail in a row.
+• Site details open with the last known data; small visual fixes.
+```
+
+---
+
 ## 2. Mağaza metinleri
 
 ### Türkçe

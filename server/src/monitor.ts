@@ -1,6 +1,6 @@
 // Kontrolleri çalıştırır, durum değişikliklerini kaydeder ve bildirim gönderir.
 
-import { checkWithRetries } from "./check.ts";
+import { checkWithRetries, resolveIps } from "./check.ts";
 import { pushResultText, sendPushAnyEnv, type PushConfig } from "./apns.ts";
 import { downMessage, inQuietHours, langOf, upMessage } from "./messages.ts";
 import { recipientsFor } from "./data.ts";
@@ -12,6 +12,41 @@ export interface RunOptions {
   fetchFn?: FetchFn;
   retryWaitMs?: number;
   nowMs?: number;
+  /** Kesinti sırasındaki ara kontrolün gecikmesi (testlerde 0) */
+  outageRecheckMs?: number;
+}
+
+/** Kesinti sürerken sitenin yoklanma aralığı (sn). Sıklık ne olursa olsun bu aralıkla bakılır. */
+export const OUTAGE_RECHECK_S = 30;
+
+/**
+ * Bu kontrolde başarısızlık halinde kaç kez daha denenecek. Site zaten erişilemez durumdaysa
+ * tekrar deneme yapılmaz: amaç yalnızca düzeldiği anı yakalamak, tek başarılı yanıt yeterli.
+ */
+export function retriesFor(job: CheckJob): number {
+  return job.site.status === "down" ? 0 : job.pkg.retries;
+}
+
+/**
+ * Kesinti ilan etmek için arka arkaya başarısız olması gereken tur sayısı. Bir tur = ilk deneme + tekrarlar.
+ * İlk tur başarısız olursa ikinci tur hemen ardından yapılır; ikisi de başarısızsa site erişilemez sayılır
+ * ve bildirim gider. Site zaten erişilemezse tek deneme yapılır (yalnızca düzelme aranır).
+ */
+export const CONFIRM_ROUNDS = 2;
+
+export function roundsFor(job: CheckJob): number {
+  return job.site.status === "down" ? 1 : CONFIRM_ROUNDS;
+}
+
+async function checkRounds(job: CheckJob, fetchFn: FetchFn, waitMs: number): Promise<CheckResult> {
+  const timeout = job.pkg.timeout_s * 1000;
+  let r = await checkWithRetries(job.site.url, timeout, retriesFor(job), fetchFn, waitMs);
+  for (let round = 1; !r.ok && round < roundsFor(job); round++) {
+    if (waitMs > 0) await new Promise((res) => setTimeout(res, waitMs));
+    const next = await checkWithRetries(job.site.url, timeout, retriesFor(job), fetchFn, waitMs);
+    r = { ...next, attempts: r.attempts + next.attempts };
+  }
+  return r;
 }
 
 export function pushConfig(env: Env): PushConfig | null {
@@ -43,12 +78,19 @@ export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts:
   const fetchFn = opts.fetchFn ?? fetch;
   const nowMs = opts.nowMs ?? Date.now();
 
-  const results = await Promise.all(jobs.map((j) =>
-    checkWithRetries(j.site.url, j.pkg.timeout_s * 1000, j.pkg.retries, fetchFn, opts.retryWaitMs ?? 2000)));
+  // Kontrol ve DNS çözümlemesi aynı anda yapılır.
+  const results = await Promise.all(jobs.map(async (j): Promise<CheckResult> => {
+    const [r, ips] = await Promise.all([
+      checkRounds(j, fetchFn, opts.retryWaitMs ?? 2000),
+      resolveIps(j.site.url, fetchFn),
+    ]);
+    return { ...r, ips };
+  }));
+  const day = Math.floor(nowMs / 86_400_000);
 
   const statements: D1Statement[] = [];
   const perPackage = new Map<string, Record<string, number>>();
-  const transitions: Transition[] = [];
+  let transitions: Transition[] = [];
 
   jobs.forEach((job, i) => {
     const r = results[i];
@@ -56,15 +98,28 @@ export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts:
     runData[job.site.id] = r.ok ? (r.code ?? 200) : (r.code ?? -1);
     perPackage.set(job.pkg.id, runData);
 
+    if (r.ips && r.ips.length) {
+      // IP dağılımı: günlük sayaç (ilk IP bağlanılan kabul edilir); son yanıt yalnızca değiştiğinde yazılır.
+      statements.push(env.DB.prepare(
+        "INSERT INTO ip_hits (site_id, day, ip, hits) VALUES (?, ?, ?, 1) ON CONFLICT(site_id, day, ip) DO UPDATE SET hits = hits + 1",
+      ).bind(job.site.id, day, r.ips[0]));
+      const ipsJson = JSON.stringify(r.ips);
+      if (ipsJson !== job.site.last_ips) {
+        statements.push(env.DB.prepare("UPDATE sites SET last_ips = ? WHERE id = ?").bind(ipsJson, job.site.id));
+      }
+    }
+
     const t = transitionFor(job.site, r);
     if (t.changed) {
+      // Durum yalnızca okunduğu haliyle duruyorsa değişir: iki tur uzun sürüp bir sonraki dakikanın kontrolüyle
+      // çakışırsa aynı geçiş iki kez yazılmaz ve iki kez bildirilmez.
       statements.push(env.DB.prepare(
-        "UPDATE sites SET status = ?, status_since = ?, last_code = ?, last_error = ? WHERE id = ?",
-      ).bind(t.to, nowMs, r.code, r.error, job.site.id));
+        "UPDATE sites SET status = ?, status_since = ?, last_code = ?, last_error = ? WHERE id = ? AND status = ?",
+      ).bind(t.to, nowMs, r.code, r.error, job.site.id, job.site.status));
       if (!(job.site.status === "unknown" && t.to === "up")) {
         statements.push(env.DB.prepare(
-          "INSERT INTO events (site_id, device_id, at, kind, code, error) VALUES (?, ?, ?, ?, ?, ?)",
-        ).bind(job.site.id, job.site.device_id, nowMs, t.to, r.code, r.error));
+          "INSERT INTO events (site_id, device_id, at, kind, code, error) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sites WHERE id = ? AND status = ? AND status_since = ?)",
+        ).bind(job.site.id, job.site.device_id, nowMs, t.to, r.code, r.error, job.site.id, t.to, nowMs));
       }
       transitions.push({ site: job.site, result: r, from: job.site.status, to: t.to });
     } else if (t.to === "down" && (job.site.last_code !== r.code || job.site.last_error !== r.error)) {
@@ -80,6 +135,13 @@ export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts:
     ).bind(packageId, tickMin, JSON.stringify(data)));
   }
   if (statements.length) await env.DB.batch(statements);
+  if (transitions.length === 0) return transitions;
+
+  // Geçişi gerçekten bu çalışma yazdıysa bildirilir (çakışan başka bir kontrol önce yazdıysa atlanır).
+  const won = new Set((await env.DB.prepare(
+    `SELECT id FROM sites WHERE status_since = ? AND id IN (${transitions.map(() => "?").join(",")})`,
+  ).bind(nowMs, ...transitions.map((t) => t.site.id)).all<{ id: string }>()).results.map((x) => x.id));
+  transitions = transitions.filter((t) => won.has(t.site.id));
 
   const cfg = pushConfig(env);
   if (!cfg || transitions.length === 0) return transitions;
@@ -110,10 +172,11 @@ export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts:
   return transitions;
 }
 
-/** Bir grup için "dış istek" maliyeti: denemeler + olası bildirim. */
+/** Bir grup için "dış istek" maliyeti: en kötü durumda tüm turların denemeleri + DNS çözümlemesi + olası bildirim. */
 export function jobCost(job: CheckJob): number {
-  // Denemeler + durum değişirse her üyeye birer bildirim (her geçişte BadDeviceToken için olası ikinci deneme hariç).
-  return job.pkg.retries + 1 + Math.max(1, job.members);
+  // Turlar × denemeler + DNS (A) + durum değişirse her üyeye birer bildirim (BadDeviceToken için olası ikinci
+  // deneme ve A kaydı olmayan sitelerdeki AAAA sorgusu hariç).
+  return roundsFor(job) * (retriesFor(job) + 1) + 1 + Math.max(1, job.members);
 }
 
 /** İşleri, her grup ücretsiz plandaki istek sınırının altında kalacak şekilde böler. */

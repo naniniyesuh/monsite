@@ -33,6 +33,37 @@ export async function probe(url: string, timeoutMs: number, fetchFn: FetchFn = f
   }
 }
 
+const DOH_URL = "https://cloudflare-dns.com/dns-query";
+
+async function dohQuery(host: string, type: "A" | "AAAA", fetchFn: FetchFn): Promise<string[]> {
+  const res = await fetchFn(`${DOH_URL}?name=${encodeURIComponent(host)}&type=${type}`, {
+    headers: { accept: "application/dns-json" },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) return [];
+  const body = (await res.json()) as { Answer?: { type: number; data: string }[] };
+  const want = type === "A" ? 1 : 28;
+  return (body.Answer ?? []).filter((a) => a.type === want && typeof a.data === "string").map((a) => a.data);
+}
+
+/**
+ * Sitenin alan adını DNS-over-HTTPS ile çözer ve dönen IP'leri sırasıyla verir (ilk IP bağlanılan kabul edilir).
+ * Workers'ta fetch bağlandığı IP'yi göstermediği için kontrolle aynı anda ayrı bir çözümleme yapılır.
+ * A kaydı yoksa AAAA denenir. Çözülemezse null.
+ */
+export async function resolveIps(url: string, fetchFn: FetchFn = fetch): Promise<string[] | null> {
+  let host: string;
+  try { host = new URL(url).hostname; } catch { return null; }
+  try {
+    const a = await dohQuery(host, "A", fetchFn);
+    if (a.length) return a.slice(0, 8);
+    const aaaa = await dohQuery(host, "AAAA", fetchFn);
+    return aaaa.length ? aaaa.slice(0, 8) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Başarısız olursa `retries` kez daha dener (yanlış alarm koruması). */
 export async function checkWithRetries(
   url: string,

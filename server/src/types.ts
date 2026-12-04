@@ -91,6 +91,8 @@ export interface SiteRow {
   status_since: number | null;
   last_code: number | null;
   last_error: string | null;
+  /** Son kontrolde çözülen IP'ler (JSON dizi) */
+  last_ips?: string | null;
   created_at: number;
 }
 
@@ -108,4 +110,6 @@ export interface CheckResult {
   /** Kısa hata türü: timeout | connect | dns | tls | http */
   error: string | null;
   attempts: number;
+  /** Alan adının bu kontrolde çözüldüğü IP'ler; ilk IP bağlanılan kabul edilir */
+  ips?: string[] | null;
 }

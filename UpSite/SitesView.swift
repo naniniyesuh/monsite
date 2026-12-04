@@ -162,22 +162,16 @@ private struct SummaryCard: View {
     @EnvironmentObject private var store: SiteStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 0) {
-                metric("\(store.upCount)", L.s("summary.up"), Theme.up)
-                metric("\(store.downSites.count)", L.s("summary.down"), store.downSites.isEmpty ? Theme.text : Theme.down)
-            }
-            .padding(16)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.divider))
-
-            if let last = store.lastCronAt {
-                Text(L.s("summary.lastCheck", last.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: L.locale))))
-                    .font(.caption)
-                    .foregroundStyle(store.serverLate ? Theme.warn : Theme.text3)
-                    .padding(.horizontal, 4)
-            }
+        // "Son kontrol" satırı kaldırıldı: her sitenin sıklığı farklı olduğu için tek bir saat anlamlı değildi
+        // (ayrıca grubun yuvarlak köşesi bu satırın ilk harfini üçgen gibi kesiyordu). Sunucu gecikirse
+        // listenin üstünde ayrı bir uyarı satırı çıkıyor.
+        HStack(spacing: 0) {
+            metric("\(store.upCount)", L.s("summary.up"), Theme.up)
+            metric("\(store.downSites.count)", L.s("summary.down"), store.downSites.isEmpty ? Theme.text : Theme.down)
         }
+        .padding(16)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.divider))
     }
 
     private func metric(_ value: String, _ label: String, _ color: Color) -> some View {

@@ -18,7 +18,7 @@ struct FeedbackView: View {
             Section {
                 Text(L.s("feedback.intro")).font(.subheadline).foregroundStyle(Theme.text2)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 4))
+                    .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 4, trailing: 4)) // köşe yazıyı kesmesin
                 Picker("", selection: $kind) {
                     Text(L.s("feedback.bug")).tag(0)
                     Text(L.s("feedback.idea")).tag(1)

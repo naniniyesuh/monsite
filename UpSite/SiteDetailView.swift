@@ -4,7 +4,6 @@ struct SiteDetailView: View {
     let siteId: String
     @EnvironmentObject private var store: SiteStore
     @Environment(\.dismiss) private var dismiss
-    @State private var history: SiteHistory?
     @State private var checking = false
     @State private var editing = false
     @State private var confirmDelete = false
@@ -20,7 +19,9 @@ struct SiteDetailView: View {
     }
 
     private func content(_ site: Site) -> some View {
-        List {
+        // Son bilinen geçmiş özeti: ekran yarım bir halden değil, bununla açılır; yenisi gelince sessizce güncellenir.
+        let summary = store.histories[site.id]
+        return List {
             Section {
                 // Adrese dokununca site tarayıcıda açılır (kesintiyi gözle görmek için).
                 Button {
@@ -43,7 +44,8 @@ struct SiteDetailView: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(L.s("detail.openHint"))
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 8, trailing: 4))
+                // Üstte biraz boşluk: grubun yuvarlak köşesi başlığın ilk harfini kesmesin.
+                .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 8, trailing: 4))
 
                 StatusHero(site: site)
                     .listRowInsets(EdgeInsets())
@@ -60,21 +62,28 @@ struct SiteDetailView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0))
                 .listRowBackground(Color.clear)
+
+                if let ips = site.ips, !ips.isEmpty {
+                    ResolvedIPCard(ips: ips, shares: summary?.ipShares ?? [])
+                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                }
             }
 
             Section {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(history?.uptimePercent.map { L.percent($0) } ?? "—")
+                        Text(summary?.uptimePercent.map { L.percent($0) } ?? "—")
                             .font(.title2.weight(.heavy)).foregroundStyle(Theme.text)
                         Spacer()
-                        if let h = history {
-                            let v = h.okValues.compactMap { $0 }
-                            Text(L.s("detail.checks", v.count, v.filter { !$0 }.count))
-                                .font(.footnote).foregroundStyle(Theme.text3)
-                        }
+                        // Yer hep ayrılı: veri gelince satır kaymasın.
+                        Text(summary.map { L.s("detail.checks", $0.total, $0.failed) } ?? " ")
+                            .font(.footnote).foregroundStyle(Theme.text3)
                     }
-                    UptimeBars(values: history?.okValues ?? site.recentOK, height: 28, count: 48)
+                    // Geçmiş hiç yüklenmediyse çubuklar boş (gri) başlar. Son 24 sonuç burada kullanılmaz:
+                    // 48 çubuğun yalnızca sağ yarısını doldurup sonra tamamı dolmuş gibi görünüyordu.
+                    UptimeBars(values: summary?.bars ?? [], height: 28, count: SiteHistorySummary.barCount)
+                        .animation(.easeOut(duration: 0.25), value: summary?.bars)
                     HStack {
                         Text(L.s("detail.7daysAgo"))
                         Spacer()
@@ -88,7 +97,7 @@ struct SiteDetailView: View {
                 SectionLabel(text: L.s("detail.last7"))
             }
 
-            if let events = history?.events, !events.isEmpty {
+            if let events = summary?.events, !events.isEmpty {
                 Section {
                     ForEach(events, id: \.self) { e in
                         HStack(alignment: .top, spacing: 12) {
@@ -121,7 +130,7 @@ struct SiteDetailView: View {
                     checking = true
                     Task {
                         await store.checkNow(site)
-                        history = await store.history(site)
+                        await store.loadHistory(site)
                         checking = false
                     }
                 } label: {
@@ -164,10 +173,10 @@ struct SiteDetailView: View {
             }
             Button(L.s("action.cancel"), role: .cancel) {}
         }
-        .task(id: site.id) { history = await store.history(site) }
+        .task(id: site.id) { await store.loadHistory(site) }
         .refreshable {
             await store.refresh()
-            history = await store.history(site)
+            await store.loadHistory(site)
         }
     }
 
@@ -190,6 +199,37 @@ struct SiteDetailView: View {
         if e.kind == "up" { return L.s("event.up") }
         if let c = e.code { return L.s("event.downCode", c) }
         return L.s("event.down") + " · " + L.s("error.kind.\(e.error ?? "connect")")
+    }
+}
+
+/// Son kontrolde alan adının çözüldüğü IP'ler ve (birden fazla IP döndüyse) son 7 gündeki dağılımı.
+private struct ResolvedIPCard: View {
+    let ips: [String]
+    let shares: [(ip: String, percent: Double)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ips.joined(separator: ", "))
+                    .font(.system(.headline, design: .monospaced))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .textSelection(.enabled)
+                Text(L.s("detail.ip")).font(.caption).foregroundStyle(Theme.text3)
+            }
+            if !shares.isEmpty {
+                Text(L.s("detail.ipShare", shares.map { "\($0.ip) \(L.percent($0.percent.rounded()))" }.joined(separator: " · ")))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Theme.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.divider))
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -3,7 +3,7 @@
 import { anchorFor, normalizeInterval, toMin } from "./schedule.ts";
 import {
   adminLog, adminState, createPackage, deletePackageStatements, getDevice, isAdmin, jobsFor, leaveStatements, limits,
-  memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
+  ipStats, memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
 } from "./data.ts";
 import { pushConfig, runJobs, type RunOptions } from "./monitor.ts";
 import { pushResultText, sendPushAnyEnv } from "./apns.ts";
@@ -146,6 +146,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       await env.DB.batch([
         env.DB.prepare(`DELETE FROM runs WHERE package_id IN (${marks})`).bind(...ids),
         env.DB.prepare(`DELETE FROM events WHERE site_id IN (SELECT id FROM sites WHERE package_id IN (${marks}))`).bind(...ids),
+        env.DB.prepare(`DELETE FROM ip_hits WHERE site_id IN (SELECT id FROM sites WHERE package_id IN (${marks}))`).bind(...ids),
       ]);
     }
     return json({ ok: true });
@@ -326,6 +327,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       await env.DB.batch([
         env.DB.prepare("DELETE FROM site_prefs WHERE site_id = ?").bind(site.id),
         env.DB.prepare("DELETE FROM events WHERE site_id = ?").bind(site.id),
+        env.DB.prepare("DELETE FROM ip_hits WHERE site_id = ?").bind(site.id),
         env.DB.prepare("DELETE FROM sites WHERE id = ?").bind(site.id),
       ]);
       return json({ ok: true });
@@ -346,7 +348,9 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       const checks = runs.filter((r) => site.id in r.data).map((r) => [r.at * 60_000, r.data[site.id]]);
       const events = (await env.DB.prepare("SELECT at, kind, code, error FROM events WHERE site_id = ? ORDER BY at DESC LIMIT 30")
         .bind(site.id).all()).results;
-      return json({ checks, events });
+      // IP dağılımı: her kontrolde dönen ilk IP'nin sayısı
+      const ips = await ipStats(env, site.id, now, days);
+      return json({ checks, events, ips });
     }
   }
 

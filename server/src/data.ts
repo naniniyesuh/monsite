@@ -83,6 +83,7 @@ export function deletePackageStatements(env: Env, packageId: string) {
   return [
     env.DB.prepare("DELETE FROM site_prefs WHERE site_id IN (SELECT id FROM sites WHERE package_id = ?)").bind(packageId),
     env.DB.prepare("DELETE FROM events WHERE site_id IN (SELECT id FROM sites WHERE package_id = ?)").bind(packageId),
+    env.DB.prepare("DELETE FROM ip_hits WHERE site_id IN (SELECT id FROM sites WHERE package_id = ?)").bind(packageId),
     env.DB.prepare("DELETE FROM sites WHERE package_id = ?").bind(packageId),
     env.DB.prepare("DELETE FROM runs WHERE package_id = ?").bind(packageId),
     env.DB.prepare("DELETE FROM members WHERE package_id = ?").bind(packageId),
@@ -170,6 +171,25 @@ export async function runsOf(env: Env, packageIds: string[], sinceMin: number): 
 
 export interface Prefs { nd: number; nu: number }
 
+function parseIps(raw: string | null | undefined): string[] | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Son `days` günde her IP'nin kaç kontrolde ilk sırada döndüğü (çoktan aza). */
+export async function ipStats(env: Env, siteId: string, nowMs: number, days: number): Promise<{ ip: string; hits: number }[]> {
+  const since = Math.floor(nowMs / 86_400_000) - days + 1;
+  const r = await env.DB.prepare(
+    "SELECT ip, SUM(hits) AS hits FROM ip_hits WHERE site_id = ? AND day >= ? GROUP BY ip ORDER BY hits DESC, ip LIMIT 8",
+  ).bind(siteId, since).all<{ ip: string; hits: number }>();
+  return r.results.map((x) => ({ ip: x.ip, hits: Number(x.hits) }));
+}
+
 export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], prefs?: Prefs) {
   return {
     id: s.id,
@@ -184,8 +204,13 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
     statusSince: s.status_since,
     lastCode: recent[0]?.[1] ?? s.last_code,
     lastError: s.status === "down" ? s.last_error : null,
+    // Son kontrolde alan adının çözüldüğü IP'ler (ilk IP'ye bağlanılır)
+    ips: parseIps(s.last_ips),
     lastCheckAt: recent[0] ? recent[0][0] * 60_000 : null,
-    nextCheckAt: s.paused ? null : nextRun(s.interval_min, s.anchor_min, nowMs) * 60_000,
+    // Kesinti sürerken her 30 saniyede bir bakılır (dakika başı ve 30. saniye).
+    nextCheckAt: s.paused ? null : s.status === "down"
+      ? (Math.floor(nowMs / 30_000) + 1) * 30_000
+      : nextRun(s.interval_min, s.anchor_min, nowMs) * 60_000,
     // En yeni başta, en fazla 24 sonuç: [zaman(ms), kod] (kod -1 = bağlantı yok)
     recent: recent.slice(0, 24).map(([at, code]) => [at * 60_000, code]),
     createdAt: s.created_at,
