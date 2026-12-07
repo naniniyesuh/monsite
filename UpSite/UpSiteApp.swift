@@ -90,6 +90,7 @@ struct UpSiteApp: App {
     @StateObject private var certs = CertStore.shared
     @StateObject private var prefs = Prefs.shared
     @StateObject private var router = RootRouter.shared
+    @StateObject private var updates = UpdateChecker.shared
 
     var body: some Scene {
         WindowGroup {
@@ -98,6 +99,7 @@ struct UpSiteApp: App {
                 .environmentObject(certs)
                 .environmentObject(prefs)
                 .environmentObject(router)
+                .environmentObject(updates)
                 .preferredColorScheme(prefs.colorScheme)
                 .tint(Theme.accent)
                 .id(prefs.language)
@@ -113,6 +115,7 @@ struct UpSiteApp: App {
                 await store.refresh()
                 await store.syncDevice()
                 await certs.checkIfDue(store.sites)
+                await updates.checkInBackground()
             }
         }
     }
@@ -122,19 +125,31 @@ struct RootView: View {
     @EnvironmentObject private var router: RootRouter
     @EnvironmentObject private var store: SiteStore
     @EnvironmentObject private var certs: CertStore
+    @EnvironmentObject private var updates: UpdateChecker
     @State private var splash = true
 
+    /// Hatırlatma açılış animasyonu bitince gelir; "Şimdi değil" ile kapatılabilir.
+    private var showUpdatePrompt: Binding<Bool> {
+        Binding(get: { updates.promptVisible && updates.release != nil && !splash && !store.demo },
+                set: { if !$0 && updates.promptVisible { updates.notNow() } })
+    }
+
     var body: some View {
-        // TabView her zaman yerinde kalır; güncelleme ekranı ve açılış animasyonu üstüne kapanır.
+        // TabView her zaman yerinde kalır; açılış animasyonu üstüne kapanır.
         tabs
-            .overlay {
-                if store.updateRequired { UpdateRequiredView() }
-            }
             .overlay {
                 if splash { SplashView().transition(.opacity) }
             }
             .task { await launch() }
             .sheet(item: $router.invite) { inv in JoinPackageView(initialKey: inv.key) }
+            .sheet(isPresented: showUpdatePrompt) {
+                if let release = updates.release {
+                    UpdatePromptView(release: release)
+                        .environmentObject(updates)
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                }
+            }
     }
 
     /// Açılış: en az 1,3 sn animasyon; bu sırada siteler ve sertifikalar hazırlanır (en fazla 3 sn beklenir).
@@ -158,6 +173,7 @@ struct RootView: View {
             return first ?? false
         }
         withAnimation(.easeOut(duration: 0.35)) { splash = false }
+        if !store.demo { await updates.checkInBackground() }
     }
 
     private var tabs: some View {
@@ -177,28 +193,198 @@ struct RootView: View {
     }
 }
 
-/// Sunucu daha yeni bir sürüm istediğinde uygulamanın tamamını kaplayan ekran.
-struct UpdateRequiredView: View {
+// MARK: - Güncelleme hatırlatması
+
+/// İsteğe bağlı "yeni sürüm" hatırlatması.
+///
+/// App Review kuralları (yönerge 5.6 — sunucunun açtığı zorunlu güncelleme ekranı inceleme sırasında
+/// gizlenen bir özellik sayıldı):
+/// - Uygulamayı asla engellemez: "App Store'da güncelle" ya da "Şimdi değil".
+/// - Uzaktan anahtar yok: tek kaynak Apple'ın herkese açık App Store sorgusu.
+/// - Aynı denetim Ayarlar'da "Güncellemeleri denetle" olarak herkese (inceleyene de) açık.
+@MainActor
+final class UpdateChecker: ObservableObject {
+    static let shared = UpdateChecker()
+
+    struct Release: Equatable { let version: String; let notes: String? }
+    enum Status: Equatable { case idle, checking, upToDate, available(Release), failed }
+
+    @Published private(set) var release: Release?
+    @Published private(set) var status: Status = .idle
+    @Published var promptVisible = false
+
+    private let appID = "6830828921"
+    private var lastCheck: Date?
+    private let minimumInterval: TimeInterval = 6 * 60 * 60
+    private let remindAgainAfter: TimeInterval = 3 * 24 * 60 * 60
+
+    /// Açılışta ve uygulama öne gelince. Sessiz: hata olursa hiçbir şey göstermez.
+    func checkInBackground() async {
+        if let lastCheck, Date().timeIntervalSince(lastCheck) < minimumInterval { return }
+        lastCheck = Date()
+        guard let latest = try? await fetchLatest() else { return }
+        apply(latest)
+        if let release, shouldRemind(about: release) { promptVisible = true }
+    }
+
+    /// Ayarlar'daki "Güncellemeleri denetle".
+    func checkNow() async {
+        status = .checking
+        lastCheck = Date()
+        do {
+            apply(try await fetchLatest())
+            status = release.map(Status.available) ?? .upToDate
+        } catch {
+            status = .failed
+        }
+    }
+
+    func notNow() {
+        promptVisible = false
+        guard let release else { return }
+        UserDefaults.standard.set(release.version, forKey: "updateDismissedVersion")
+        UserDefaults.standard.set(Date(), forKey: "updateDismissedAt")
+    }
+
+    private func apply(_ latest: Release?) {
+        if let latest, Self.isVersion(AppInfo.version, olderThan: latest.version) {
+            release = latest
+        } else {
+            release = nil
+            promptVisible = false
+        }
+    }
+
+    private func shouldRemind(about release: Release) -> Bool {
+        let d = UserDefaults.standard
+        guard d.string(forKey: "updateDismissedVersion") == release.version,
+              let at = d.object(forKey: "updateDismissedAt") as? Date else { return true }
+        return Date().timeIntervalSince(at) > remindAgainAfter
+    }
+
+    private struct Lookup: Decodable {
+        struct Item: Decodable { let version: String; let releaseNotes: String? }
+        let results: [Item]
+    }
+
+    /// Mağazadaki sürüm; uygulama mağazada (henüz) yoksa nil.
+    private func fetchLatest() async throws -> Release? {
+        for country in ["tr", "us"] {
+            var c = URLComponents(string: "https://itunes.apple.com/lookup")!
+            c.queryItems = [URLQueryItem(name: "id", value: appID),
+                            URLQueryItem(name: "country", value: country),
+                            URLQueryItem(name: "t", value: String(Int(Date().timeIntervalSince1970)))]
+            let request = URLRequest(url: c.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            let (data, _) = try await URLSession.shared.data(for: request)
+            if let item = try JSONDecoder().decode(Lookup.self, from: data).results.first {
+                let notes = item.releaseNotes?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return Release(version: item.version, notes: notes?.isEmpty == false ? notes : nil)
+            }
+        }
+        return nil
+    }
+
+    /// "2.2" < "2.10", "2.2" == "2.2.0".
+    nonisolated static func isVersion(_ a: String, olderThan b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }
+        let y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let l = i < x.count ? x[i] : 0, r = i < y.count ? y[i] : 0
+            if l != r { return l < r }
+        }
+        return false
+    }
+}
+
+/// "UpSite'ın yeni sürümü hazır" — her zaman atlanabilir.
+struct UpdatePromptView: View {
+    @EnvironmentObject private var updates: UpdateChecker
     @Environment(\.openURL) private var openURL
+    let release: UpdateChecker.Release
 
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
-            LogoMark(size: 88)
+        VStack(spacing: 14) {
+            LogoMark(size: 64)
+                .padding(.top, 20)
             Text(L.s("update.title"))
-                .font(.title2.weight(.bold))
+                .font(.title3.weight(.bold))
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(.center)
             Text(L.s("update.body"))
                 .font(.body)
                 .foregroundStyle(Theme.text2)
                 .multilineTextAlignment(.center)
-            Spacer()
-            Button(L.s("update.button")) { openURL(AppInfo.appStoreURL) }
-                .buttonStyle(PrimaryButtonStyle())
+                .fixedSize(horizontal: false, vertical: true)
+            if let notes = release.notes {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L.s("update.whatsNew"))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.text3)
+                    Text(notes)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(6)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            Spacer(minLength: 0)
+            Button(L.s("update.button")) {
+                updates.promptVisible = false
+                openURL(AppInfo.appStoreURL)
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            Button(L.s("update.later")) { updates.notNow() }
+                .font(.headline)
+                .foregroundStyle(Theme.text2)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            Text(L.s("update.available", release.version))
+                .font(.footnote)
+                .foregroundStyle(Theme.text3)
         }
-        .padding(24)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg.ignoresSafeArea())
+    }
+}
+
+/// Ayarlar'ın en altındaki "Güncellemeleri denetle".
+struct UpdateCheckRow: View {
+    @EnvironmentObject private var updates: UpdateChecker
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(spacing: 6) {
+            switch updates.status {
+            case .available(let release):
+                Text(L.s("update.available", release.version))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Button(L.s("update.button")) { openURL(AppInfo.appStoreURL) }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+            case .checking:
+                Text(L.s("update.checking"))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.text3)
+                    .frame(minHeight: 44)
+            default:
+                if updates.status == .upToDate {
+                    Text(L.s("update.latest")).font(.footnote).foregroundStyle(Theme.text2)
+                } else if updates.status == .failed {
+                    Text(L.s("update.failed")).font(.footnote).foregroundStyle(Theme.text3)
+                        .multilineTextAlignment(.center)
+                }
+                Button {
+                    Task { await updates.checkNow() }
+                } label: {
+                    Label(L.s("update.check"), systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(minHeight: 44)
+            }
+        }
     }
 }

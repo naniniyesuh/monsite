@@ -385,6 +385,8 @@ To see a site go down, add an address that returns an error, e.g. httpbin.org/st
 
 Push notifications are used only for the user's own site alerts; there is no marketing content.
 
+Updates: the app never blocks or changes behavior after release. It reads the public App Store lookup (itunes.apple.com/lookup) for its own app ID; if a newer version is live, it shows a dismissible sheet ("Update on the App Store" / "Not now"). The same check is visible at any time at the bottom of Settings ("Check for updates"). There is no server-controlled update requirement.
+
 Data: The backend stores an anonymous random device ID, package names and join keys, the monitored site addresses, check results and the push token. There is no account and no personal information. Settings → "Delete all my data" removes everything from the server.
 
 Contact: help@alpp.studio

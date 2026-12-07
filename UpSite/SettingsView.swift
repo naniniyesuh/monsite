@@ -103,6 +103,7 @@ struct SettingsView: View {
                     VStack(spacing: 6) {
                         LogoMark(size: 40)
                         Text("UpSite \(AppInfo.version) (\(AppInfo.build)) · alpp.studio").font(.footnote).foregroundStyle(Theme.text3)
+                        UpdateCheckRow()
                     }
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
