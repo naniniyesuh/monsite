@@ -135,11 +135,10 @@ struct CertDetailView: View {
 
     private func date(_ d: Date) -> String { d.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: L.locale)) }
 
+    /// "AB12CD…" → "AB:12:CD:…" (tek sayıda karakterde de güvenli)
     private func grouped(_ fp: String) -> String {
-        stride(from: 0, to: fp.count, by: 2).map { i -> String in
-            let a = fp.index(fp.startIndex, offsetBy: i)
-            return String(fp[a..<fp.index(a, offsetBy: 2)])
-        }.joined(separator: ":")
+        let c = Array(fp)
+        return stride(from: 0, to: c.count, by: 2).map { String(c[$0..<min($0 + 2, c.count)]) }.joined(separator: ":")
     }
 
     private func row(_ label: String, _ value: String, color: Color? = nil) -> some View {

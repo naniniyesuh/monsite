@@ -154,6 +154,37 @@ Değişenler: site ayrıntısında çözülen IP ve (GSLB gibi değişen yanıtl
 
 ---
 
+## 1f. Sürüm 2.3 (9)
+
+Değişenler: sertifikalarda kuantum dirençli anahtar değişimi (X25519MLKEM768, "PQ") kontrolü, tıklanabilir sertifika ayrıntısı, Siteler ve Sertifikalar sekmelerinde katlanabilir paket bölümleri, paket düzeyinde erişilebilirlik izleme anahtarı, dosyadan toplu alan adı ekleme. Paket başına 500 site (izlemesi açık pakette 50).
+
+Sunucu 2.3'ten önce yayına alınır (eski sürümlerle uyumlu). Gizlilik etiketi değişmez: PQ ve sertifika kontrolü telefondan yapılır, yeni veri türü yok.
+
+**Bu sürümdeki yenilikler**
+```
+• Kuantum uyumluluğu: Sertifikalar sekmesinde her sitenin kuantum dirençli anahtar değişimini (X25519MLKEM768) destekleyip desteklemediği "PQ" rozetiyle görünür
+• Sertifika ayrıntısı: bitiş ve başlangıç tarihi, düzenleyen, parmak izi ve PQ açıklaması
+• Dosyadan toplu ekleme: satır başına bir alan adı içeren bir dosyayla bir pakete yüzlerce site ekleyin
+• Paket izleme anahtarı: yalnızca sertifika takibi istediğiniz paketlerde erişilebilirlik kontrolünü tek dokunuşla kapatın
+• Siteler ve Sertifikalar sekmelerinde paketler katlanabilir
+```
+
+**What's New**
+```
+• Quantum readiness: the Certificates tab shows a "PQ" badge for sites that support quantum-resistant key exchange (X25519MLKEM768)
+• Certificate details: expiry and issue dates, issuer, fingerprint and a PQ explanation
+• Bulk import: add hundreds of sites to a package from a file with one domain per line
+• Package monitoring switch: turn off uptime checks with one tap for packages you only use for certificate tracking
+• Packages can be collapsed on the Sites and Certificates tabs
+```
+
+**İnceleme notuna eklenecek**
+```
+New in 2.3: The Certificates tab checks each domain's TLS certificate and whether the server supports the quantum-resistant X25519MLKEM768 key exchange ("PQ" badge). This check runs on the device: the app opens a TCP connection to the site's port 443 and sends a standard TLS 1.3 ClientHello offering only that group, then reads the server's first reply. No data is sent beyond the handshake. Packages can import domain lists from a text file (Files app) and can have uptime monitoring turned off.
+```
+
+---
+
 ## 2. Mağaza metinleri
 
 ### Türkçe

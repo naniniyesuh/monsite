@@ -93,7 +93,7 @@ enum DemoData {
         func rec(_ host: String, _ days: Int, _ issuer: String, changed: Bool = false, pq: Bool? = true) -> CertRecord {
             var r = CertRecord(host: host, notAfter: Calendar.current.date(byAdding: .day, value: days, to: now),
                        notBefore: Calendar.current.date(byAdding: .day, value: days - 90, to: now), issuer: issuer,
-                       fingerprint: host, trusted: true, error: nil, checkedAt: now.addingTimeInterval(-40),
+                       fingerprint: String(repeating: String(format: "%02X", abs(host.hashValue) % 256), count: 32), trusted: true, error: nil, checkedAt: now.addingTimeInterval(-40),
                        changedAt: changed ? now.addingTimeInterval(-120) : nil,
                        previousNotAfter: changed ? Calendar.current.date(byAdding: .day, value: 3, to: now) : nil)
             r.pq = pq
