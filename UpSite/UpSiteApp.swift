@@ -100,6 +100,7 @@ struct UpSiteApp: App {
                 .environmentObject(prefs)
                 .environmentObject(router)
                 .environmentObject(updates)
+                .environmentObject(CollapseState.shared)
                 .preferredColorScheme(prefs.colorScheme)
                 .tint(Theme.accent)
                 .id(prefs.language)

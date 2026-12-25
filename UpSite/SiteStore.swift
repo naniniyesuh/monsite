@@ -40,7 +40,7 @@ final class SiteStore: ObservableObject {
         Prefs.shared.onServerSettingsChange = { [weak self] in self?.scheduleDeviceSync() }
     }
 
-    var downSites: [Site] { sites.filter { $0.displayStatus == .down } }
+    var downSites: [Site] { sites.filter { $0.isMonitored && $0.displayStatus == .down } }
     var upCount: Int { sites.filter { $0.displayStatus == .up }.count }
 
     func sites(in pkg: SitePackage) -> [Site] { sites.filter { $0.packageId == pkg.id } }
@@ -160,15 +160,45 @@ final class SiteStore: ObservableObject {
 
     // MARK: Paketler
 
-    func createPackage(name: String) async throws -> SitePackage {
+    func createPackage(name: String, monitoring: Bool = true) async throws -> SitePackage {
         if demo {
-            let p = SitePackage(id: UUID().uuidString, name: name, key: "DEMO7K2PQ9XA", isOwner: true, members: 1, retries: 2, timeoutS: 15, createdAt: Date().timeIntervalSince1970 * 1000)
+            let p = SitePackage(id: UUID().uuidString, name: name, key: "DEMO7K2PQ9XA", isOwner: true, members: 1, retries: 2, timeoutS: 15,
+                                monitoring: monitoring, createdAt: Date().timeIntervalSince1970 * 1000)
             packages.append(p)
             return p
         }
-        let p = try await api.createPackage(name: name)
+        let p = try await api.createPackage(name: name, monitoring: monitoring)
         packages.append(p)
         return p
+    }
+
+    /// Paketin erişilebilirlik izlemesini açar/kapatır (izlemesi açık pakette en fazla 50 site).
+    func setMonitoring(_ pkg: SitePackage, _ on: Bool) async throws {
+        guard let i = packages.firstIndex(where: { $0.id == pkg.id }) else { return }
+        if demo {
+            packages[i].monitoring = on
+            for j in sites.indices where sites[j].packageId == pkg.id { sites[j].monitored = on }
+            return
+        }
+        let p = try await api.updatePackage(pkg.id, ["monitoring": on])
+        if let j = packages.firstIndex(where: { $0.id == p.id }) { packages[j] = p }
+        await refresh()
+    }
+
+    /// Dosyadan okunan alan adlarını pakete ekler.
+    func importDomains(_ pkg: SitePackage, _ domains: [String], interval: Int) async throws -> APIClient.ImportResult {
+        if demo {
+            var added = 0
+            for d in domains where !sites.contains(where: { $0.packageId == pkg.id && $0.host == d }) {
+                var s = DemoData.newSite(url: d, name: d, interval: interval, packageId: pkg.id)
+                s.monitored = pkg.isMonitoring
+                sites.append(s); added += 1
+            }
+            return .init(added: added, duplicates: domains.count - added, invalid: 0, overLimit: 0)
+        }
+        let r = try await api.importSites(pkg.id, domains: domains, interval: interval)
+        await refresh()
+        return r
     }
 
     func joinPackage(key: String) async throws -> SitePackage {

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Paket sayfası: anahtar, üyeler, ortak ayarlar ve ayrılma.
 struct PackageView: View {
@@ -10,6 +11,9 @@ struct PackageView: View {
     @State private var copied = false
     @State private var confirm: Confirm?
     @State private var errorText: String?
+    @State private var pickingFile = false
+    @State private var importing: ImportItem?
+    @State private var monitorError: String?
 
     enum Confirm: Identifiable { case rotate, leave, delete; var id: Self { self } }
 
@@ -38,6 +42,33 @@ struct PackageView: View {
                 .foregroundStyle(Theme.text2)
                 .themedRow()
             } header: { SectionLabel(text: L.s("package.title")) }
+
+            Section {
+                Toggle(isOn: Binding(get: { pkg.isMonitoring }, set: { on in
+                    Task {
+                        do { try await store.setMonitoring(pkg, on); monitorError = nil } catch { monitorError = error.localizedDescription }
+                    }
+                })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L.s("package.monitoring"))
+                        Text(pkg.isMonitoring ? L.s("package.monitoringOnHint") : L.s("package.monitoringOffHint"))
+                            .font(.footnote).foregroundStyle(Theme.text3)
+                    }
+                }
+                .tint(Theme.barUp)
+                .themedRow()
+                Button { pickingFile = true } label: {
+                    Label(L.s("import.fromFile"), systemImage: "doc.text")
+                }
+                .themedRow()
+            } header: {
+                SectionLabel(text: L.s("package.sitesSection"))
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let monitorError { Text(monitorError).foregroundStyle(Theme.down) }
+                    Text(L.s("import.footer"))
+                }
+            }
 
             Section {
                 VStack(alignment: .leading, spacing: 10) {
@@ -100,6 +131,16 @@ struct PackageView: View {
         }
         .listStyle(.insetGrouped)
         .themedList()
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: DomainFile.types) { result in
+            if case .success(let url) = result, let text = DomainFile.read(url) {
+                importing = ImportItem(parsed: DomainList.parse(text))
+            } else if case .success = result {
+                errorText = L.s("import.unreadable")
+            }
+        }
+        .sheet(item: $importing) { item in
+            ImportSitesView(packageId: pkg.id, parsed: item.parsed)
+        }
         .navigationTitle(pkg.name)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { name = pkg.name }
@@ -146,6 +187,9 @@ struct CreatePackageView: View {
     @EnvironmentObject private var store: SiteStore
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var monitoring = true
+    @State private var parsed: DomainList.Parsed?
+    @State private var pickingFile = false
     @State private var saving = false
     @State private var error: String?
     @FocusState private var focused: Bool
@@ -168,8 +212,43 @@ struct CreatePackageView: View {
                         Text(L.s("package.createFooter"))
                     }
                 }
+
+                Section {
+                    Button { pickingFile = true } label: {
+                        HStack {
+                            Label(parsed == nil ? L.s("import.fromFile") : L.s("import.chosen", parsed?.hosts.count ?? 0), systemImage: "doc.text")
+                            Spacer()
+                            if parsed != nil { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.up) }
+                        }
+                    }
+                    .themedRow()
+                    Toggle(isOn: $monitoring) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.s("package.monitoring"))
+                            Text(monitoring ? L.s("package.monitoringOnHint") : L.s("package.monitoringOffHint"))
+                                .font(.footnote).foregroundStyle(Theme.text3)
+                        }
+                    }
+                    .tint(Theme.barUp)
+                    .disabled(tooMany)
+                    .themedRow()
+                } header: {
+                    SectionLabel(text: L.s("package.sitesSection"))
+                } footer: {
+                    Text(tooMany ? L.s("import.tooManyCreate", parsed?.hosts.count ?? 0) : L.s("import.footer"))
+                }
             }
             .themedList()
+            .fileImporter(isPresented: $pickingFile, allowedContentTypes: DomainFile.types) { result in
+                guard case .success(let url) = result else { return }
+                if let text = DomainFile.read(url) {
+                    let p = DomainList.parse(text)
+                    parsed = p
+                    if p.hosts.count > 50 { monitoring = false }
+                } else {
+                    error = L.s("import.unreadable")
+                }
+            }
             .navigationTitle(L.s("package.create"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -186,13 +265,18 @@ struct CreatePackageView: View {
         }
     }
 
+    private var tooMany: Bool { (parsed?.hosts.count ?? 0) > 50 }
+
     private func create() {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty, !saving else { return }
         saving = true
         Task {
             do {
-                let p = try await store.createPackage(name: n)
+                let p = try await store.createPackage(name: n, monitoring: monitoring && !tooMany)
+                if let hosts = parsed?.hosts, !hosts.isEmpty {
+                    _ = try await store.importDomains(p, hosts, interval: 60)
+                }
                 dismiss()
                 onCreated(p)
             } catch {
@@ -372,6 +456,121 @@ struct AdminView: View {
         case "created": return Theme.up
         case "deleted": return Theme.down
         default: return Theme.accent
+        }
+    }
+}
+
+// MARK: - Dosyadan toplu ekleme
+
+struct ImportItem: Identifiable { let id = UUID(); let parsed: DomainList.Parsed }
+
+/// Seçilen metin dosyasını okur (satır başına bir alan adı).
+enum DomainFile {
+    static let types: [UTType] = [.plainText, .text, .commaSeparatedText, .utf8PlainText, .data]
+
+    static func read(_ url: URL) -> String? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url), data.count < 5_000_000 else { return nil }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1254) ?? String(data: data, encoding: .isoLatin1)
+    }
+}
+
+/// Dosyadan okunan alan adlarını önizleyip pakete ekler.
+struct ImportSitesView: View {
+    let packageId: String
+    let parsed: DomainList.Parsed
+    @EnvironmentObject private var store: SiteStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var interval = 60
+    @State private var working = false
+    @State private var result: APIClient.ImportResult?
+    @State private var error: String?
+
+    private var pkg: SitePackage? { store.package(packageId) }
+    private var existing: Int { pkg.map { store.sites(in: $0).count } ?? 0 }
+    /// İzlemesi açık pakete 50'den fazla site eklenemez
+    private var tooManyForMonitoring: Bool { (pkg?.isMonitoring ?? false) && existing + parsed.hosts.count > 50 }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let result {
+                    Section {
+                        Label(L.s("import.added", result.added), systemImage: "checkmark.circle.fill").foregroundStyle(Theme.up)
+                        if result.duplicates > 0 { Text(L.s("import.duplicates", result.duplicates)).foregroundStyle(Theme.text2) }
+                        if result.invalid > 0 { Text(L.s("import.invalid", result.invalid)).foregroundStyle(Theme.text2) }
+                        if result.overLimit > 0 { Text(L.s("import.overLimit", result.overLimit)).foregroundStyle(Theme.warn) }
+                    }
+                    .themedRows()
+                } else {
+                    Section {
+                        HStack {
+                            Text(L.s("import.found"))
+                            Spacer()
+                            Text("\(parsed.hosts.count)").font(.headline).monospacedDigit()
+                        }
+                        if parsed.invalid > 0 { Text(L.s("import.invalid", parsed.invalid)).font(.footnote).foregroundStyle(Theme.text3) }
+                        if parsed.duplicates > 0 { Text(L.s("import.duplicatesInFile", parsed.duplicates)).font(.footnote).foregroundStyle(Theme.text3) }
+                    } header: {
+                        SectionLabel(text: pkg?.name ?? "")
+                    } footer: {
+                        Text(parsed.hosts.prefix(6).joined(separator: ", ") + (parsed.hosts.count > 6 ? "…" : ""))
+                    }
+                    .themedRows()
+
+                    if pkg?.isMonitoring == true && !tooManyForMonitoring {
+                        Section {
+                            IntervalPicker(selection: $interval).themedRow()
+                        } header: { SectionLabel(text: L.s("add.interval")) }
+                    }
+
+                    if tooManyForMonitoring {
+                        Section {
+                            Label(L.s("import.tooMany", existing + parsed.hosts.count), systemImage: "exclamationmark.triangle.fill")
+                                .font(.subheadline).foregroundStyle(Theme.warn)
+                                .themedRow()
+                        } footer: { Text(L.s("import.tooManyFooter")) }
+                    }
+
+                    if let error {
+                        Section { Text(error).foregroundStyle(Theme.down).themedRow() }
+                    }
+                }
+            }
+            .themedList()
+            .navigationTitle(L.s("import.title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(result == nil ? L.s("action.cancel") : L.s("action.ok")) { dismiss() }
+                }
+                if result == nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        if working { ProgressView() } else {
+                            Button(tooManyForMonitoring ? L.s("import.turnOffAndAdd") : L.s("import.add", parsed.hosts.count)) { run() }
+                                .fontWeight(.bold)
+                                .disabled(parsed.hosts.isEmpty)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func run() {
+        guard let pkg, !working else { return }
+        working = true
+        Task {
+            do {
+                if tooManyForMonitoring { try await store.setMonitoring(pkg, false) }
+                let fresh = store.package(packageId) ?? pkg
+                result = try await store.importDomains(fresh, parsed.hosts, interval: interval)
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+            working = false
         }
     }
 }

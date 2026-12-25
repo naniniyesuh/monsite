@@ -32,6 +32,8 @@ enum DemoData {
         let packages = [
             SitePackage(id: "p1", name: L.current == .tr ? "Sitelerim" : "My sites", key: "7K2PQ9XAMH4D", isOwner: true, members: 1, retries: 2, timeoutS: 15, createdAt: created),
             SitePackage(id: "p2", name: L.current == .tr ? "Web ekibi" : "Web team", key: "R8VN3CWE6TJB", isOwner: false, members: 5, retries: 2, timeoutS: 15, createdAt: created),
+            SitePackage(id: "p3", name: L.current == .tr ? "Kurum alan adları" : "Org domains", key: "M4KD8QW2ZP7H", isOwner: true, members: 3, retries: 2, timeoutS: 15,
+                        monitoring: false, createdAt: created),
         ]
         let sites = [
             site("d1", "https://shop.example.com/", "shop.example.com", 2, status: "down", sinceH: 0.25, recent: recent(2, downAt: [0, 1], code: 503), code: 503, pkg: "p2"),
@@ -40,7 +42,11 @@ enum DemoData {
             site("d4", "https://api.example.com/", "api.example.com", 5, status: "up", sinceH: 20, recent: recent(5, downAt: [9, 10]), pkg: "p2"),
             site("d5", "https://example.com/", "example.com", 30, status: "up", sinceH: 220, recent: recent(30), pkg: "p2"),
             site("d6", "https://docs.example.org/", "docs.example.org", 3, status: "up", sinceH: 400, recent: [], paused: true, pkg: "p2"),
-        ]
+        ] + orgHosts.enumerated().map { i, h in
+            var s = site("o\(i)", "https://\(h)/", h, 60, status: "unknown", sinceH: 0, recent: [], pkg: "p3")
+            s.monitored = false
+            return s
+        }
         return (packages, sites, lastTick)
     }
 
@@ -78,21 +84,30 @@ enum DemoData {
         return SiteHistory(checks: checks, events: events, ips: ips)
     }
 
+    /// İzlemesi kapalı, yalnızca sertifika/PQ takibi yapılan örnek alan adları
+    static let orgHosts = ["portal.example.org", "mail.example.org", "lib.example.org", "obs.example.org",
+                           "kongre.example.org", "arsiv.example.org", "dergi.example.org", "vpn.example.org"]
+
     static func certs() -> [String: CertRecord] {
         let now = Date()
-        func rec(_ host: String, _ days: Int, _ issuer: String, changed: Bool = false) -> CertRecord {
-            CertRecord(host: host, notAfter: Calendar.current.date(byAdding: .day, value: days, to: now),
+        func rec(_ host: String, _ days: Int, _ issuer: String, changed: Bool = false, pq: Bool? = true) -> CertRecord {
+            var r = CertRecord(host: host, notAfter: Calendar.current.date(byAdding: .day, value: days, to: now),
                        notBefore: Calendar.current.date(byAdding: .day, value: days - 90, to: now), issuer: issuer,
                        fingerprint: host, trusted: true, error: nil, checkedAt: now.addingTimeInterval(-40),
                        changedAt: changed ? now.addingTimeInterval(-120) : nil,
                        previousNotAfter: changed ? Calendar.current.date(byAdding: .day, value: 3, to: now) : nil)
+            r.pq = pq
+            return r
         }
         let list = [
-            rec("api.example.com", 9, "R11"),
+            rec("api.example.com", 9, "R11", pq: false),
             rec("alpp.studio", 89, "YR1", changed: true),
             rec("shop.example.com", 41, "E7"),
             rec("example.com", 46, "DigiCert Global G3"),
-        ]
+            rec("docs.example.org", 63, "R10", pq: false),
+        ] + orgHosts.enumerated().map { i, h in
+            rec(h, [12, 140, 75, 33, 201, 58, 5, 96][i], i % 3 == 0 ? "Sectigo RSA DV" : "R11", pq: i % 3 == 1)
+        }
         return Dictionary(uniqueKeysWithValues: list.map { ($0.host, $0) })
     }
 }

@@ -4,33 +4,44 @@ struct CertificatesView: View {
     @EnvironmentObject private var store: SiteStore
     @EnvironmentObject private var certs: CertStore
     @EnvironmentObject private var prefs: Prefs
+    @EnvironmentObject private var collapse: CollapseState
     @State private var filter = 0
+    @State private var path: [String] = []
 
-    private var rows: [CertRecord] {
-        let hosts = certs.trackedHosts(store.sites)
-        let all = hosts.map { certs.records[$0] ?? CertRecord(host: $0, trusted: false, checkedAt: .distantPast) }
-        let sorted = all.sorted { ($0.daysLeft ?? Int.max) < ($1.daysLeft ?? Int.max) }
+    /// Paketteki, sertifikası takip edilen benzersiz alan adları
+    private func hosts(_ pkg: SitePackage) -> [String] { certs.trackedHosts(store.sites(in: pkg)) }
+
+    private func record(_ host: String) -> CertRecord {
+        certs.records[host] ?? CertRecord(host: host, trusted: false, checkedAt: .distantPast)
+    }
+
+    private func isExpiring(_ r: CertRecord) -> Bool { (r.daysLeft ?? Int.max) <= prefs.certThresholdDays }
+
+    private func rows(_ pkg: SitePackage) -> [CertRecord] {
+        let sorted = hosts(pkg).map(record).sorted { ($0.daysLeft ?? Int.max, $0.host) < ($1.daysLeft ?? Int.max, $1.host) }
         switch filter {
-        case 1: return sorted.filter { ($0.daysLeft ?? Int.max) <= prefs.certThresholdDays }
+        case 1: return sorted.filter(isExpiring)
         case 2: return sorted.filter(\.recentlyChanged)
+        case 3: return sorted.filter { $0.pq == false }
         default: return sorted
         }
     }
 
     private var expiringSoon: [CertRecord] {
         certs.trackedHosts(store.sites).compactMap { certs.records[$0] }
-            .filter { ($0.daysLeft ?? Int.max) <= prefs.certThresholdDays }
+            .filter(isExpiring)
             .sorted { ($0.daysLeft ?? 0) < ($1.daysLeft ?? 0) }
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section {
                     Picker("", selection: $filter) {
                         Text(L.s("certs.filter.all")).tag(0)
                         Text(L.s("certs.filter.soon")).tag(1)
                         Text(L.s("certs.filter.changed")).tag(2)
+                        Text(L.s("certs.filter.noPQ")).tag(3)
                     }
                     .pickerStyle(.segmented)
                     .listRowInsets(EdgeInsets())
@@ -51,22 +62,42 @@ struct CertificatesView: View {
                     }
                 }
 
-                if rows.isEmpty {
+                let groups = store.packages.map { ($0, rows($0)) }.filter { !$0.1.isEmpty }
+                if groups.isEmpty {
                     Section {
                         Text(store.sites.isEmpty ? L.s("certs.empty") : L.s("certs.emptyFilter"))
                             .font(.subheadline).foregroundStyle(Theme.text3).themedRow()
                     }
-                } else {
+                }
+                ForEach(groups, id: \.0.id) { pkg, list in
+                    // Uzun listeler varsayılan olarak kapalı başlar
+                    let defaultCollapsed = hosts(pkg).count > 30
+                    let collapsed = filter == 0 && collapse.isCollapsed("certs", pkg.id, default: defaultCollapsed)
                     Section {
-                        ForEach(rows) { r in CertRow(record: r) }
+                        if !collapsed {
+                            ForEach(list) { r in
+                                NavigationLink(value: r.host) { CertRow(record: r) }
+                                    .themedRow()
+                            }
+                        }
+                    } header: {
+                        CollapsibleHeader(title: pkg.name, collapsed: collapsed,
+                                          toggle: { collapse.toggle("certs", pkg.id, default: defaultCollapsed) }) {
+                            HeaderPill(text: "\(list.count)")
+                            let soon = list.filter(isExpiring).count
+                            if soon > 0 { HeaderPill(text: "\(soon)", icon: "exclamationmark.triangle.fill", color: Theme.warn, bg: Theme.warnBg) }
+                            let noPQ = list.filter { $0.pq == false }.count
+                            if noPQ > 0 && filter != 3 { HeaderPill(text: L.s("certs.noPQCount", noPQ), color: Theme.text3) }
+                        }
                     } footer: {
-                        Text(L.s("certs.footer"))
+                        if pkg.id == groups.last?.0.id { Text(L.s("certs.footer")) }
                     }
                 }
             }
             .listStyle(.insetGrouped)
             .themedList()
             .navigationTitle(L.s("tab.certs"))
+            .navigationDestination(for: String.self) { host in CertDetailView(host: host) }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -83,6 +114,23 @@ struct CertificatesView: View {
     }
 }
 
+/// Kuantum dirençli anahtar değişimi rozeti: destekliyorsa yeşil "PQ", desteklemiyorsa üstü çizili gri "PQ".
+struct PQBadge: View {
+    let pq: Bool?
+    var body: some View {
+        if let pq {
+            Text("PQ")
+                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                .strikethrough(!pq, color: Theme.text3)
+                .foregroundStyle(pq ? Theme.up : Theme.text3)
+                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                .background(pq ? Theme.upBg : Color.clear, in: Capsule())
+                .overlay(Capsule().strokeBorder(pq ? Theme.upBorder : Theme.border))
+                .accessibilityLabel(pq ? L.s("pq.supported") : L.s("pq.notSupported"))
+        }
+    }
+}
+
 private struct CertRow: View {
     let record: CertRecord
     @EnvironmentObject private var certs: CertStore
@@ -95,6 +143,7 @@ private struct CertRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(record.host).font(.body.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                    PQBadge(pq: record.pq)
                     if record.recentlyChanged {
                         Text(L.s("certs.renewed"))
                             .font(.caption2.weight(.bold)).foregroundStyle(.white)
@@ -117,7 +166,6 @@ private struct CertRow: View {
             .accessibilityLabel(L.s("certs.refreshOne", record.host))
         }
         .padding(.vertical, 2)
-        .themedRow()
     }
 
     private var line1: String {
@@ -139,7 +187,7 @@ private struct CertRow: View {
     }
 }
 
-private struct DaysPill: View {
+struct DaysPill: View {
     let days: Int?
     let threshold: Int
     let failed: Bool

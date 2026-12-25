@@ -25,6 +25,9 @@
 		BB0000000000000000000122 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000121 /* PrivacyInfo.xcprivacy */; };
 		BB0000000000000000000126 /* SplashView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000125 /* SplashView.swift */; };
 		BB0000000000000000000128 /* PackageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000127 /* PackageViews.swift */; };
+		BB000000000000000000012A /* PQProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000129 /* PQProbe.swift */; };
+		BB000000000000000000012C /* PackageGroups.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000012B /* PackageGroups.swift */; };
+		BB000000000000000000012E /* CertDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000012D /* CertDetailView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -50,6 +53,9 @@
 		BB0000000000000000000124 /* UpSite.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = UpSite.entitlements; sourceTree = "<group>"; };
 		BB0000000000000000000125 /* SplashView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplashView.swift; sourceTree = "<group>"; };
 		BB0000000000000000000127 /* PackageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PackageViews.swift; sourceTree = "<group>"; };
+		BB0000000000000000000129 /* PQProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PQProbe.swift; sourceTree = "<group>"; };
+		BB000000000000000000012B /* PackageGroups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PackageGroups.swift; sourceTree = "<group>"; };
+		BB000000000000000000012D /* CertDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CertDetailView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -91,6 +97,9 @@
 				BB000000000000000000011D /* UpSiteApp.swift */,
 				BB0000000000000000000125 /* SplashView.swift */,
 				BB0000000000000000000127 /* PackageViews.swift */,
+				BB0000000000000000000129 /* PQProbe.swift */,
+				BB000000000000000000012B /* PackageGroups.swift */,
+				BB000000000000000000012D /* CertDetailView.swift */,
 				BB000000000000000000011F /* Assets.xcassets */,
 				BB0000000000000000000121 /* PrivacyInfo.xcprivacy */,
 				BB0000000000000000000123 /* Info.plist */,
@@ -178,6 +187,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB000000000000000000012E /* CertDetailView.swift in Sources */,
+				BB000000000000000000012C /* PackageGroups.swift in Sources */,
+				BB000000000000000000012A /* PQProbe.swift in Sources */,
 				BB0000000000000000000128 /* PackageViews.swift in Sources */,
 				BB0000000000000000000126 /* SplashView.swift in Sources */,
 				BB0000000000000000000102 /* APIClient.swift in Sources */,
@@ -255,7 +267,7 @@
 				CODE_SIGN_ENTITLEMENTS = UpSite/UpSite.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 5CB9V6B37M;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = UpSite/Info.plist;
@@ -267,7 +279,7 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = 2.2;
+				MARKETING_VERSION = 2.3;
 				PRODUCT_BUNDLE_IDENTIFIER = studio.alpp.monsite;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -284,7 +296,7 @@
 				CODE_SIGN_ENTITLEMENTS = UpSite/UpSite.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 5CB9V6B37M;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = UpSite/Info.plist;
@@ -296,7 +308,7 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-				MARKETING_VERSION = 2.2;
+				MARKETING_VERSION = 2.3;
 				PRODUCT_BUNDLE_IDENTIFIER = studio.alpp.monsite;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;

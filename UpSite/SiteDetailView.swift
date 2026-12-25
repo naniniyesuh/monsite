@@ -3,7 +3,10 @@ import SwiftUI
 struct SiteDetailView: View {
     let siteId: String
     @EnvironmentObject private var store: SiteStore
+    @EnvironmentObject private var certs: CertStore
+    @EnvironmentObject private var prefs: Prefs
     @Environment(\.dismiss) private var dismiss
+    @State private var monitorError: String?
     @State private var checking = false
     @State private var editing = false
     @State private var confirmDelete = false
@@ -127,6 +130,44 @@ struct SiteDetailView: View {
                 }
             }
 
+            if !site.isMonitored, let pkg = store.package(site.packageId) {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "pause.circle.fill").foregroundStyle(Theme.paused).font(.title3)
+                        Text(L.s("detail.monitoringOff", pkg.name)).font(.subheadline).foregroundStyle(Theme.text2)
+                    }
+                    .themedRow()
+                    Button(L.s("package.monitoringTurnOn")) {
+                        Task {
+                            do { try await store.setMonitoring(pkg, true) } catch { monitorError = error.localizedDescription }
+                        }
+                    }
+                    .themedRow()
+                } footer: {
+                    if let monitorError { Text(monitorError).foregroundStyle(Theme.down) }
+                }
+            }
+
+            if site.isHTTPS {
+                Section {
+                    NavigationLink { CertDetailView(host: site.host) } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.fill").foregroundStyle(Theme.text3)
+                            Text(L.s("detail.certificate")).foregroundStyle(Theme.text)
+                            Spacer()
+                            if let r = certs.records[site.host] {
+                                PQBadge(pq: r.pq)
+                                if let d = r.daysLeft {
+                                    Text(L.s("certs.daysA11y", d)).font(.subheadline)
+                                        .foregroundStyle(d <= prefs.certThresholdDays ? Theme.warn : Theme.text3)
+                                }
+                            }
+                        }
+                    }
+                    .themedRow()
+                }
+            }
+
             Section {
                 Toggle(L.s("notify.down"), isOn: Binding(get: { site.notifyDown }, set: { v in Task { await store.update(site, notifyDown: v) } }))
                     .themedRow()
@@ -138,6 +179,7 @@ struct SiteDetailView: View {
             .tint(Theme.barUp)
 
             Section {
+                if site.isMonitored {
                 Button {
                     checking = true
                     Task {
@@ -162,6 +204,7 @@ struct SiteDetailView: View {
                 .frame(maxWidth: .infinity)
                 .foregroundStyle(site.paused ? Theme.accent : Theme.warn)
                 .listRowBackground(Color.clear)
+                }
 
                 Button(L.s("detail.delete"), role: .destructive) { confirmDelete = true }
                     .frame(maxWidth: .infinity)

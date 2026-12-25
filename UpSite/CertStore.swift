@@ -76,7 +76,8 @@ final class CertStore: ObservableObject {
         let hosts = trackedHosts(sites)
         await withTaskGroup(of: Void.self) { group in
             var it = hosts.makeIterator()
-            for _ in 0..<min(4, hosts.count) {
+            // Uzun listeler (yüzlerce alan adı) için aynı anda 8 kontrol
+            for _ in 0..<min(8, hosts.count) {
                 if let h = it.next() { group.addTask { await self.check(h) } }
             }
             while await group.next() != nil {
@@ -95,11 +96,20 @@ final class CertStore: ObservableObject {
         if demo { return }
         checking.insert(host)
         defer { checking.remove(host) }
-        let fetched = await CertificateProbe.fetch(host: host)
+        // Sertifika ve kuantum dirençli anahtar değişimi aynı anda ölçülür.
+        async let certResult = CertificateProbe.fetch(host: host)
+        async let pqResult = PQProbe.check(host: host)
+        let fetched = await certResult
+        let pq = await pqResult
         let old = records[host]
         var rec = CertRecord(host: host, notAfter: fetched.notAfter, notBefore: fetched.notBefore, issuer: fetched.issuer,
                              fingerprint: fetched.fingerprint, trusted: fetched.trusted, error: fetched.error,
                              checkedAt: Date(), changedAt: old?.changedAt, previousNotAfter: old?.previousNotAfter)
+        switch pq {
+        case .supported: rec.pq = true
+        case .notSupported: rec.pq = false
+        case .failed: rec.pq = old?.pq   // ölçülemediyse son bilineni koru
+        }
         if let oldFP = old?.fingerprint, let newFP = fetched.fingerprint, oldFP != newFP {
             rec.changedAt = Date()
             rec.previousNotAfter = old?.notAfter
@@ -123,7 +133,11 @@ final class CertStore: ObservableObject {
             if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
         }
         let threshold = Prefs.shared.certThresholdDays
-        for r in records.values {
+        // iOS en fazla 64 bekleyen yerel bildirime izin verir: en yakın bitişli 50 sertifika için kur.
+        let soonest = records.values.filter { $0.notAfter != nil }.sorted { $0.notAfter! < $1.notAfter! }
+        let chosen = Set(soonest.prefix(50).map(\.host))
+        center.removePendingNotificationRequests(withIdentifiers: records.keys.filter { !chosen.contains($0) }.map { "cert.\($0)" })
+        for r in records.values where chosen.contains(r.host) {
             guard let end = r.notAfter,
                   let fire = Calendar.current.date(byAdding: .day, value: -threshold, to: end) else {
                 center.removePendingNotificationRequests(withIdentifiers: ["cert.\(r.host)"])

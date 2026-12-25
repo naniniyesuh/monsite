@@ -7,6 +7,7 @@ enum SitesRoute: Hashable {
 
 struct SitesView: View {
     @EnvironmentObject private var store: SiteStore
+    @EnvironmentObject private var collapse: CollapseState
     @State private var addTo: AddTarget?
     @State private var joining = false
     @State private var path: [SitesRoute] = []
@@ -60,35 +61,59 @@ struct SitesView: View {
                 }
 
                 ForEach(store.packages) { pkg in
-                    let list = store.sites(in: pkg).filter { $0.displayStatus != .down }
-                    let total = store.sites(in: pkg).count
+                    let all = store.sites(in: pkg)
+                    let list = all.filter { !($0.isMonitored && $0.displayStatus == .down) }
+                    // İzlemesi kapalı paketler varsayılan olarak kapalı başlar
+                    let defaultCollapsed = !pkg.isMonitoring
+                    let collapsed = collapse.isCollapsed("sites", pkg.id, default: defaultCollapsed)
                     Section {
-                        ForEach(list) { site in
-                            NavigationLink(value: SitesRoute.site(site.id)) { SiteRow(site: site, showBars: false) }
-                                .themedRow()
-                                .swipeActions {
-                                    Button(role: .destructive) {
-                                        Task { await store.delete(site) }
-                                    } label: { Label(L.s("action.delete"), systemImage: "trash") }
-                                    Button {
-                                        Task { await store.update(site, paused: !site.paused) }
-                                    } label: {
-                                        Label(site.paused ? L.s("action.resume") : L.s("action.pause"),
-                                              systemImage: site.paused ? "play.fill" : "pause.fill")
+                        if !collapsed {
+                            ForEach(list) { site in
+                                NavigationLink(value: SitesRoute.site(site.id)) { SiteRow(site: site, showBars: false) }
+                                    .themedRow()
+                                    .swipeActions {
+                                        Button(role: .destructive) {
+                                            Task { await store.delete(site) }
+                                        } label: { Label(L.s("action.delete"), systemImage: "trash") }
+                                        if site.isMonitored {
+                                            Button {
+                                                Task { await store.update(site, paused: !site.paused) }
+                                            } label: {
+                                                Label(site.paused ? L.s("action.resume") : L.s("action.pause"),
+                                                      systemImage: site.paused ? "play.fill" : "pause.fill")
+                                            }
+                                            .tint(Theme.warn)
+                                        }
                                     }
-                                    .tint(Theme.warn)
-                                }
-                        }
-                        if total == 0 {
-                            Button { addTo = AddTarget(packageId: pkg.id) } label: {
-                                Label(L.s("sites.emptyPackage"), systemImage: "plus.circle")
-                                    .font(.subheadline)
-                                    .foregroundStyle(Theme.accent)
                             }
-                            .themedRow()
+                            if all.isEmpty {
+                                Button { addTo = AddTarget(packageId: pkg.id) } label: {
+                                    Label(L.s("sites.emptyPackage"), systemImage: "plus.circle")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.accent)
+                                }
+                                .themedRow()
+                            }
                         }
                     } header: {
-                        PackageHeader(pkg: pkg, downCount: total - list.count)
+                        CollapsibleHeader(title: pkg.name, collapsed: collapsed,
+                                          toggle: { collapse.toggle("sites", pkg.id, default: defaultCollapsed) },
+                                          openPackage: { path.append(.package(pkg.id)) }) {
+                            if pkg.members > 1 { HeaderPill(text: "\(pkg.members)", icon: "person.2.fill") }
+                            HeaderPill(text: "\(all.count)")
+                            if !pkg.isMonitoring {
+                                HeaderPill(text: L.s("package.monitoringOffShort"), icon: "pause.fill", color: Theme.paused, bg: Theme.pausedBg)
+                            }
+                        }
+                        .contextMenu {
+                            Button {
+                                Task { try? await store.setMonitoring(pkg, !pkg.isMonitoring) }
+                            } label: {
+                                Label(pkg.isMonitoring ? L.s("package.monitoringTurnOff") : L.s("package.monitoringTurnOn"),
+                                      systemImage: pkg.isMonitoring ? "pause.circle" : "play.circle")
+                            }
+                            Button { path.append(.package(pkg.id)) } label: { Label(L.s("package.open"), systemImage: "ellipsis.circle") }
+                        }
                     }
                 }
             }
@@ -136,35 +161,6 @@ struct SitesView: View {
                 if let id { path = [.site(id)]; store.openSiteId = nil }
             }
         }
-    }
-}
-
-/// Paket bölüm başlığı: ad ve üye sayısı; dokununca paket sayfası açılır.
-private struct PackageHeader: View {
-    let pkg: SitePackage
-    let downCount: Int
-
-    var body: some View {
-        NavigationLink(value: SitesRoute.package(pkg.id)) {
-            HStack(spacing: 6) {
-                Text(pkg.name.uppercased(with: L.locale))
-                    .font(.footnote.weight(.semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(Theme.text3)
-                    .lineLimit(1)
-                if pkg.members > 1 {
-                    Label("\(pkg.members)", systemImage: "person.2.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Theme.text3)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Theme.chevron)
-            }
-        }
-        .buttonStyle(.plain)
-        .textCase(nil)
-        .accessibilityLabel(L.s("package.a11y", pkg.name, pkg.members))
     }
 }
 
@@ -218,7 +214,7 @@ struct SiteRow: View {
                     UptimeBars(values: site.recentOK).padding(.top, 4)
                 }
             }
-            if !showBars {
+            if !showBars && site.isMonitored {
                 Text(CheckInterval.label(site.intervalMin)).font(.caption).foregroundStyle(Theme.text3)
             }
         }
@@ -243,7 +239,12 @@ enum SiteText {
         return mins == 1 ? L.s("span.minute1") : L.s("span.minutes", mins)
     }
 
-    static func meta(_ s: Site) -> String {
+    @MainActor static func meta(_ s: Site) -> String {
+        if !s.isMonitored {
+            // Sertifika bilgisi varsa onu göster: izlemesi kapalı paketler çoğunlukla sertifika takibi için
+            if let r = CertStore.shared.records[s.host], let d = r.daysLeft { return L.s("site.monitoringOffCert", d) }
+            return L.s("site.monitoringOff")
+        }
         switch s.displayStatus {
         case .paused: return L.s("site.paused")
         case .unknown: return L.s("site.waiting")

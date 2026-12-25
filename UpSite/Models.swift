@@ -26,9 +26,14 @@ struct Site: Identifiable, Codable, Hashable {
     var createdAt: Double
     /// Son kontrolde alan adının çözüldüğü IP'ler (DNS yanıtındaki sırayla; ilk IP'ye bağlanılır). 2.2 öncesi sunucuda yok.
     var ips: [String]? = nil
+    /// Paketin erişilebilirlik izlemesi kapalıysa false (2.3 öncesi sunucuda yok: açık sayılır)
+    var monitored: Bool? = nil
+
+    /// Sunucu bu siteyi düzenli kontrol ediyor mu
+    var isMonitored: Bool { monitored ?? true }
 
     var displayStatus: SiteStatus {
-        if paused { return .paused }
+        if paused || !isMonitored { return .paused }
         return SiteStatus(rawValue: status) ?? .unknown
     }
 
@@ -84,7 +89,11 @@ struct SitePackage: Identifiable, Codable, Hashable {
     var members: Int
     var retries: Int
     var timeoutS: Int
+    /// Erişilebilirlik izleme açık mı (2.3 öncesi sunucuda yok: açık sayılır)
+    var monitoring: Bool? = nil
     var createdAt: Double
+
+    var isMonitoring: Bool { monitoring ?? true }
 
     /// XXXX-XXXX-XXXX
     var prettyKey: String { SitePackage.pretty(key) }
@@ -232,6 +241,8 @@ struct CertRecord: Codable, Identifiable, Hashable {
     /// Sertifika değiştiyse (parmak izi farklı) bu tarih
     var changedAt: Date?
     var previousNotAfter: Date?
+    /// Kuantum dirençli anahtar değişimi (X25519MLKEM768): true destekliyor, false desteklemiyor, nil bilinmiyor
+    var pq: Bool? = nil
 
     var daysLeft: Int? {
         guard let notAfter else { return nil }

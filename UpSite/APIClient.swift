@@ -72,6 +72,8 @@ enum APIError: LocalizedError {
             case "package-limit": return L.s("error.packageLimit")
             case "member-limit": return L.s("error.memberLimit")
             case "not-owner": return L.s("error.notOwner")
+            case "monitor-limit": return L.s("error.monitorLimit")
+            case "monitoring-off": return L.s("error.monitoringOff")
             default: return L.s("error.server", status)
             }
         }
@@ -202,7 +204,15 @@ final class APIClient: @unchecked Sendable {
 
     // Paketler
 
-    func createPackage(name: String) async throws -> SitePackage { try await send("POST", "/v1/packages", body: ["name": name]) }
+    func createPackage(name: String, monitoring: Bool) async throws -> SitePackage {
+        try await send("POST", "/v1/packages", body: ["name": name, "monitoring": monitoring])
+    }
+
+    struct ImportResult: Decodable { var added: Int; var duplicates: Int; var invalid: Int; var overLimit: Int }
+
+    func importSites(_ packageId: String, domains: [String], interval: Int) async throws -> ImportResult {
+        try await send("POST", "/v1/packages/\(packageId)/sites", body: ["domains": domains, "intervalMin": interval])
+    }
 
     func joinPackage(key: String) async throws -> SitePackage { try await send("POST", "/v1/packages/join", body: ["key": key]) }
 
