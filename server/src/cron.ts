@@ -27,7 +27,9 @@ export async function scheduled(env: Env, ctx: Ctx, scheduledMs: number, opts: R
 
   // …ve aynı dakikanın 30. saniyesinde bir kez daha (bu turda yeni düşenler dahil). Böylece düzelme en geç
   // 30 sn içinde fark edilir. Bildirim yalnızca durum değiştiğinde gider; ara kontroller bildirim üretmez.
-  const down = (await env.DB.prepare("SELECT id FROM sites WHERE status = 'down' AND paused = 0").all<{ id: string }>()).results;
+  const down = (await env.DB.prepare(
+    "SELECT s.id FROM sites s JOIN packages p ON p.id = s.package_id WHERE s.status = 'down' AND s.paused = 0 AND p.monitoring = 1",
+  ).all<{ id: string }>()).results;
   if (down.length) {
     const delay = opts.outageRecheckMs ?? OUTAGE_RECHECK_S * 1000;
     const at = scheduledMs + delay;

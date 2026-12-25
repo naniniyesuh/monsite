@@ -30,8 +30,10 @@ export interface Env {
   MAX_SITES_PER_DEVICE?: string;
   MAX_DEVICES?: string;
   MIN_APP_BUILD?: string;
-  /** Paket başına site sınırı (varsayılan 50) */
+  /** Paket başına site sınırı (varsayılan 500) */
   MAX_SITES_PER_PACKAGE?: string;
+  /** İzlemesi açık pakette en fazla site (varsayılan 50) */
+  MAX_MONITORED_PER_PACKAGE?: string;
   /** Kullanıcı başına paket sınırı (varsayılan 5) */
   MAX_PACKAGES_PER_DEVICE?: string;
   /** Paket başına üye sınırı (varsayılan 20) */
@@ -72,6 +74,8 @@ export interface PackageRow {
   owner_id: string | null;
   retries: number;
   timeout_s: number;
+  /** 1: siteler düzenli kontrol edilir; 0: yalnızca liste (sertifika/PQ telefondan) */
+  monitoring: number;
   created_at: number;
 }
 

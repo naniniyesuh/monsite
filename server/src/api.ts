@@ -31,6 +31,23 @@ export function normalizeUrl(raw: unknown): string | null {
   return u.toString();
 }
 
+/**
+ * Dosyadan okunan bir satırı alan adına çevirir: şema, yol, port, kullanıcı bilgisi atılır.
+ * "https://www.Example.com/a?b" → "www.example.com". Geçersizse null.
+ */
+export function normalizeHost(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let s = raw.trim().split(/[\s,;]+/)[0] ?? "";
+  if (!s || s.startsWith("#") || s.length > 300) return null;
+  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^\*\./, "");
+  s = s.split(/[/?#]/)[0].replace(/^[^@]*@/, "").replace(/:\d+$/, "").replace(/\.$/, "");
+  let host: string;
+  try { host = new URL("https://" + s).hostname.toLowerCase(); } catch { return null; }
+  if (!/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(host)) return null;
+  if (host.endsWith(".local") || host.endsWith(".internal")) return null;
+  return host;
+}
+
 export function defaultName(url: string): string {
   const u = new URL(url);
   const path = u.pathname === "/" ? "" : u.pathname.replace(/\/$/, "");
@@ -180,7 +197,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
     if (mine.length >= lim.packagesPerDevice) return error(403, "package-limit");
     const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM packages").first<{ n: number }>();
     if ((total?.n ?? 0) >= lim.packages) return error(503, "capacity");
-    const pkg = await createPackage(env, device.id, packageName(b.name, device.lang), now);
+    const pkg = await createPackage(env, device.id, packageName(b.name, device.lang), now, undefined, b.monitoring !== false);
     return json(packageJson(pkg, device.id, 1), 201);
   }
 
@@ -202,7 +219,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
     return json(packageJson(pkg, device.id, n + 1));
   }
 
-  const pm = /^\/v1\/packages\/([A-Za-z0-9-]{8,64})(\/key|\/leave)?$/.exec(path);
+  const pm = /^\/v1\/packages\/([A-Za-z0-9-]{8,64})(\/key|\/leave|\/sites)?$/.exec(path);
   if (pm) {
     const pkg = await memberPackage(env, device.id, pm[1]);
     if (!pkg) return error(404, "not-found");
@@ -214,8 +231,20 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       if (typeof b.name === "string" && b.name.trim()) next.name = b.name.trim().slice(0, 60);
       if (typeof b.retries === "number") next.retries = clampRetries(b.retries);
       if (typeof b.timeoutS === "number") next.timeout_s = clampTimeout(b.timeoutS);
-      await env.DB.prepare("UPDATE packages SET name = ?, retries = ?, timeout_s = ? WHERE id = ?")
-        .bind(next.name, next.retries, next.timeout_s, pkg.id).run();
+      const st = [];
+      if (typeof b.monitoring === "boolean" && (b.monitoring ? 1 : 0) !== pkg.monitoring) {
+        next.monitoring = b.monitoring ? 1 : 0;
+        if (b.monitoring) {
+          const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM sites WHERE package_id = ?").bind(pkg.id).first<{ n: number }>();
+          if ((n?.n ?? 0) > lim.monitoredPerPackage) return error(403, "monitor-limit");
+        }
+        // Açılıp kapanınca durumlar sıfırlanır: eski "erişilemiyor" kalmaz, açılışta yanlış "düzeldi" bildirimi gitmez.
+        st.push(env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, anchor_min = ? WHERE package_id = ?")
+          .bind(toMin(now) + 1, pkg.id));
+      }
+      st.unshift(env.DB.prepare("UPDATE packages SET name = ?, retries = ?, timeout_s = ?, monitoring = ? WHERE id = ?")
+        .bind(next.name, next.retries, next.timeout_s, next.monitoring, pkg.id));
+      await env.DB.batch(st);
       return json(packageJson(next, device.id, await memberCount(env, pkg.id)));
     }
 
@@ -225,6 +254,41 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       const next = { ...pkg, join_key: newJoinKey() };
       await env.DB.prepare("UPDATE packages SET join_key = ? WHERE id = ?").bind(next.join_key, pkg.id).run();
       return json(packageJson(next, device.id, await memberCount(env, pkg.id)));
+    }
+
+    if (sub === "/sites" && method === "POST") {
+      // Toplu ekleme: dosyadan okunan alan adı listesi (satır başına bir tane).
+      const b = await body(req);
+      const raw = Array.isArray(b.domains) ? b.domains.slice(0, 5000) : [];
+      const interval = normalizeInterval(b.intervalMin) ?? 60;
+      const existing = new Set((await env.DB.prepare("SELECT url FROM sites WHERE package_id = ?").bind(pkg.id).all<{ url: string }>()).results.map((r) => r.url));
+      let invalid = 0, duplicates = 0;
+      const fresh: string[] = [];
+      const seen = new Set<string>();
+      for (const line of raw) {
+        if (typeof line !== "string" || !line.trim() || line.trim().startsWith("#")) continue;
+        const host = normalizeHost(line);
+        if (!host) { invalid++; continue; }
+        const url = `https://${host}/`;
+        if (existing.has(url) || seen.has(url)) { duplicates++; continue; }
+        seen.add(url);
+        fresh.push(host);
+      }
+      if (pkg.monitoring && existing.size + fresh.length > lim.monitoredPerPackage) {
+        return json({ error: "monitor-limit", limit: lim.monitoredPerPackage, wouldHave: existing.size + fresh.length }, 403);
+      }
+      const room = Math.max(0, lim.sitesPerPackage - existing.size);
+      const take = fresh.slice(0, room);
+      const anchor = anchorFor(interval, now);
+      // Alan adları yalnızca [a-z0-9.-] içerdiğinden değerler doğrudan yazılabilir; 100 parametre sınırına takılmamak için.
+      const rows = take.map((h) => `('${crypto.randomUUID()}', '${device.id}', '${pkg.id}', 'https://${h}/', '${h}', ${interval}, ${anchor}, 0, 'unknown', ${now})`);
+      const st = [];
+      for (let i = 0; i < rows.length; i += 200) {
+        st.push(env.DB.prepare(`INSERT INTO sites (id, device_id, package_id, url, name, interval_min, anchor_min, paused, status, created_at) VALUES ${rows.slice(i, i + 200).join(", ")}`));
+      }
+      if (take.length) st.push(adminLog(env, now, "imported", pkg.id, `${pkg.name} · ${take.length}`));
+      if (st.length) await env.DB.batch(st);
+      return json({ added: take.length, duplicates, invalid, overLimit: fresh.length - take.length });
     }
 
     if (sub === "/leave" && method === "POST") {
@@ -262,6 +326,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
     }
     const existing = (await env.DB.prepare("SELECT url FROM sites WHERE package_id = ?").bind(pkg.id).all<{ url: string }>()).results;
     if (existing.length >= lim.sitesPerPackage) return error(403, "site-limit");
+    if (pkg.monitoring && existing.length >= lim.monitoredPerPackage) return error(403, "monitor-limit");
     if (existing.some((s) => s.url === siteUrl)) return error(409, "duplicate");
     const site: SiteRow = {
       id: crypto.randomUUID(), device_id: device.id, package_id: pkg.id, url: siteUrl, name: cleanName(b.name, siteUrl),
@@ -277,8 +342,10 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
     }
     await env.DB.batch(st);
     // İlk kontrol hemen (yanıtı bekletmeden).
-    const members = await memberCount(env, pkg.id);
-    ctx.waitUntil(runJobs(env, [{ site, pkg, members }], toMin(now), opts).catch(() => undefined));
+    if (pkg.monitoring) {
+      const members = await memberCount(env, pkg.id);
+      ctx.waitUntil(runJobs(env, [{ site, pkg, members }], toMin(now), opts).catch(() => undefined));
+    }
     return json(await siteState(env, device.id, site, now), 201);
   }
 
@@ -334,8 +401,9 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
     }
 
     if (sub === "/check" && method === "POST") {
-      const jobs = await jobsFor(env, [site.id]);
       const pkg = await memberPackage(env, device.id, site.package_id) as PackageRow;
+      if (!pkg.monitoring) return error(409, "monitoring-off");
+      const jobs = await jobsFor(env, [site.id]);
       const job = jobs[0] ?? { site, pkg, members: await memberCount(env, pkg.id) };
       await runJobs(env, [job], toMin(now), opts);
       const fresh = await env.DB.prepare("SELECT * FROM sites WHERE id = ?").bind(site.id).first<SiteRow>();
@@ -360,6 +428,6 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
 function packageJson(p: PackageRow, deviceId: string, members: number) {
   return {
     id: p.id, name: p.name, key: p.join_key, isOwner: p.owner_id === deviceId, members,
-    retries: p.retries, timeoutS: p.timeout_s, createdAt: p.created_at,
+    retries: p.retries, timeoutS: p.timeout_s, monitoring: p.monitoring !== 0, createdAt: p.created_at,
   };
 }

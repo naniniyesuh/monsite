@@ -6,7 +6,8 @@ import type { CheckJob, DeviceRow, Env, PackageRow, SiteRow } from "./types.ts";
 export const RETENTION_DAYS = 8;
 
 export const limits = (env: Env) => ({
-  sitesPerPackage: Number(env.MAX_SITES_PER_PACKAGE ?? env.MAX_SITES_PER_DEVICE ?? 50),
+  sitesPerPackage: Number(env.MAX_SITES_PER_PACKAGE ?? 500),
+  monitoredPerPackage: Number(env.MAX_MONITORED_PER_PACKAGE ?? 50),
   packagesPerDevice: Number(env.MAX_PACKAGES_PER_DEVICE ?? 5),
   members: Number(env.MAX_MEMBERS ?? 20),
   packages: Number(env.MAX_PACKAGES ?? 300),
@@ -60,14 +61,14 @@ export async function memberCount(env: Env, packageId: string): Promise<number> 
   return r?.n ?? 0;
 }
 
-export async function createPackage(env: Env, deviceId: string, name: string, nowMs: number, from?: { retries: number; timeout_s: number }): Promise<PackageRow> {
+export async function createPackage(env: Env, deviceId: string, name: string, nowMs: number, from?: { retries: number; timeout_s: number }, monitoring = true): Promise<PackageRow> {
   const pkg: PackageRow = {
     id: crypto.randomUUID(), name, join_key: newJoinKey(), owner_id: deviceId,
-    retries: from?.retries ?? 2, timeout_s: from?.timeout_s ?? 15, created_at: nowMs,
+    retries: from?.retries ?? 2, timeout_s: from?.timeout_s ?? 15, monitoring: monitoring ? 1 : 0, created_at: nowMs,
   };
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO packages (id, name, join_key, owner_id, retries, timeout_s, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .bind(pkg.id, pkg.name, pkg.join_key, pkg.owner_id, pkg.retries, pkg.timeout_s, nowMs),
+    env.DB.prepare("INSERT INTO packages (id, name, join_key, owner_id, retries, timeout_s, monitoring, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(pkg.id, pkg.name, pkg.join_key, pkg.owner_id, pkg.retries, pkg.timeout_s, pkg.monitoring, nowMs),
     env.DB.prepare("INSERT INTO members (package_id, device_id, joined_at) VALUES (?, ?, ?)").bind(pkg.id, deviceId, nowMs),
     adminLog(env, nowMs, "created", pkg.id, name),
   ]);
@@ -115,10 +116,11 @@ export async function jobsFor(env: Env, siteIds?: string[]): Promise<CheckJob[]>
   let sites: SiteRow[];
   if (siteIds) {
     if (siteIds.length === 0) return [];
-    sites = (await env.DB.prepare(`SELECT * FROM sites WHERE paused = 0 AND package_id IS NOT NULL AND id IN (${siteIds.map(() => "?").join(",")})`)
+    sites = (await env.DB.prepare(`SELECT s.* FROM sites s JOIN packages p ON p.id = s.package_id WHERE s.paused = 0 AND p.monitoring = 1 AND s.id IN (${siteIds.map(() => "?").join(",")})`)
       .bind(...siteIds).all<SiteRow>()).results;
   } else {
-    sites = (await env.DB.prepare("SELECT * FROM sites WHERE paused = 0 AND package_id IS NOT NULL").all<SiteRow>()).results;
+    // İzlemesi kapalı paketlerin siteleri kontrol edilmez.
+    sites = (await env.DB.prepare("SELECT s.* FROM sites s JOIN packages p ON p.id = s.package_id WHERE s.paused = 0 AND p.monitoring = 1").all<SiteRow>()).results;
   }
   if (sites.length === 0) return [];
   const ids = [...new Set(sites.map((s) => s.package_id))];
@@ -190,10 +192,12 @@ export async function ipStats(env: Env, siteId: string, nowMs: number, days: num
   return r.results.map((x) => ({ ip: x.ip, hits: Number(x.hits) }));
 }
 
-export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], prefs?: Prefs) {
+export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], prefs?: Prefs, monitored = true) {
   return {
     id: s.id,
     packageId: s.package_id,
+    // Paketin izlemesi kapalıysa false: site yalnızca listelenir.
+    monitored,
     url: s.url,
     name: s.name,
     intervalMin: s.interval_min,
@@ -223,7 +227,8 @@ export async function siteState(env: Env, deviceId: string, site: SiteRow, nowMs
   const recent = runs.filter((r) => site.id in r.data).map((r) => [r.at, r.data[site.id]] as [number, number]);
   const p = await env.DB.prepare("SELECT notify_down AS nd, notify_up AS nu FROM site_prefs WHERE site_id = ? AND device_id = ?")
     .bind(site.id, deviceId).first<Prefs>();
-  return siteJson(site, nowMs, recent, p ?? undefined);
+  const pkg = await env.DB.prepare("SELECT monitoring FROM packages WHERE id = ?").bind(site.package_id).first<{ monitoring: number }>();
+  return siteJson(site, nowMs, recent, p ?? undefined, (pkg?.monitoring ?? 1) !== 0);
 }
 
 /** Cihazın üye olduğu paketler ve siteleri, son sonuçlarıyla. */
@@ -250,7 +255,8 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
       bySite.set(id, list);
     }
   }
-  const json = sites.map((s) => siteJson(s, nowMs, bySite.get(s.id) ?? [], prefBy.get(s.id)));
+  const monitoredPkg = new Set(pkgs.filter((p) => p.monitoring !== 0).map((p) => p.id));
+  const json = sites.map((s) => siteJson(s, nowMs, bySite.get(s.id) ?? [], prefBy.get(s.id), monitoredPkg.has(s.package_id)));
 
   const lastCron = await env.DB.prepare("SELECT value FROM meta WHERE key = 'last_cron'").first<{ value: string }>();
   const push = await env.DB.prepare("SELECT push_at, push_result FROM devices WHERE id = ?")
@@ -270,6 +276,8 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
       members: countBy.get(p.id) ?? 1,
       retries: p.retries,
       timeoutS: p.timeout_s,
+      monitoring: p.monitoring !== 0,
+      sites: sites.filter((s) => s.package_id === p.id).length,
       createdAt: p.created_at,
     })),
     // 2.0.x sürümleri için düz liste; 2.1 siteleri packageId ile gruplar.
@@ -280,8 +288,8 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
 /** Yönetici ekranı: tüm paketler, siteleri ve haber akışı. */
 export async function adminState(env: Env) {
   const pkgs = (await env.DB.prepare(
-    "SELECT p.id, p.name, p.created_at, (SELECT COUNT(*) FROM members m WHERE m.package_id = p.id) AS members FROM packages p ORDER BY p.created_at DESC",
-  ).all<{ id: string; name: string; created_at: number; members: number }>()).results;
+    "SELECT p.id, p.name, p.created_at, p.monitoring, (SELECT COUNT(*) FROM members m WHERE m.package_id = p.id) AS members FROM packages p ORDER BY p.created_at DESC",
+  ).all<{ id: string; name: string; created_at: number; monitoring: number; members: number }>()).results;
   const sites = (await env.DB.prepare("SELECT package_id, url, interval_min, paused, status FROM sites ORDER BY created_at")
     .all<{ package_id: string; url: string; interval_min: number; paused: number; status: string }>()).results;
   const log = (await env.DB.prepare("SELECT at, kind, package_id, text FROM admin_log ORDER BY at DESC, id DESC LIMIT 200")
@@ -293,7 +301,7 @@ export async function adminState(env: Env) {
     totals: { packages: pkgs.length, sites: sites.length, devices: devices?.n ?? 0 },
     limits: limits(env),
     packages: pkgs.map((p) => ({
-      id: p.id, name: p.name, createdAt: p.created_at, members: p.members,
+      id: p.id, name: p.name, createdAt: p.created_at, members: p.members, monitoring: p.monitoring !== 0,
       sites: (bySite.get(p.id) ?? []).map((s) => ({ url: s.url, intervalMin: s.interval_min, paused: s.paused === 1, status: s.status })),
     })),
     log: log.map((l) => ({ at: l.at, kind: l.kind, packageId: l.package_id, text: l.text })),

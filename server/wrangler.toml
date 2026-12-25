@@ -27,7 +27,9 @@ MAX_DEVICES = "500"
 # Bu derleme numarasının altındaki uygulamalar "Güncelleme gerekli" ekranı gösterir (2.0.1 ve sonrası).
 MIN_APP_BUILD = "5"
 # Paket sınırları
-MAX_SITES_PER_PACKAGE = "50"
+MAX_SITES_PER_PACKAGE = "500"
+# İzlemesi açık pakette en fazla site (izleme kapalı paketler yalnızca liste/sertifika için)
+MAX_MONITORED_PER_PACKAGE = "50"
 MAX_PACKAGES_PER_DEVICE = "5"
 MAX_MEMBERS = "20"
 MAX_PACKAGES = "300"

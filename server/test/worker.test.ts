@@ -4,7 +4,7 @@ import { FakeD1 } from "./fake-d1.ts";
 import { anchorFor, isDue, nextRun, normalizeInterval, tickOf } from "../src/schedule.ts";
 import { formatDuration, inQuietHours, localTime } from "../src/messages.ts";
 import { makeJwt, resetTokenCache } from "../src/apns.ts";
-import { handle, normalizeUrl } from "../src/api.ts";
+import { handle, normalizeHost, normalizeUrl } from "../src/api.ts";
 import { handleBatch, scheduled } from "../src/cron.ts";
 import { makeBatches } from "../src/monitor.ts";
 import type { CheckJob, Env } from "../src/types.ts";
@@ -575,4 +575,76 @@ test("uzun süren kontrol bir sonraki dakikayla çakışırsa tek bildirim", asy
   await Promise.all(h.waits.splice(0));
   assert.equal(h.pushes.length, 1);
   assert.equal(h.db.count("events"), 1);
+});
+
+test("alan adı ayrıştırma (dosyadan toplu ekleme)", () => {
+  assert.equal(normalizeHost("https://www.Example.com/a/b?c=1#x"), "www.example.com");
+  assert.equal(normalizeHost("  shop.example.com.  "), "shop.example.com");
+  assert.equal(normalizeHost("http://user:pw@api.example.com:8443/x"), "api.example.com");
+  assert.equal(normalizeHost("*.example.org"), "example.org");
+  assert.equal(normalizeHost("example.com, açıklama"), "example.com");
+  assert.equal(normalizeHost("bücher.de"), "xn--bcher-kva.de");
+  for (const bad of ["", "# yorum", "localhost", "10.0.0.1", "intranet", "foo..com", "printer.local"]) assert.equal(normalizeHost(bad), null, bad);
+});
+
+test("paket izleme anahtarı ve dosyadan toplu ekleme", async () => {
+  const h = await harness();
+  h.env.MAX_MONITORED_PER_PACKAGE = "3";
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "aa".repeat(32) });
+
+  // İzlemesi kapalı paket: büyük liste eklenebilir, hiçbiri kontrol edilmez
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "Alan adları", monitoring: false })).json;
+  assert.equal(pkg.monitoring, false);
+  const lines = ["# kurum siteleri", "https://a.example.com/x", "b.example.com", "B.EXAMPLE.COM", "c.example.com:443", "olmaz", "", "d.example.com", "e.example.com"];
+  const imp = await call(h, "POST", `/v1/packages/${pkg.id}/sites`, { domains: lines, intervalMin: 15 });
+  assert.equal(imp.status, 200);
+  assert.deepEqual(imp.json, { added: 5, duplicates: 1, invalid: 1, overLimit: 0 });
+  const again = (await call(h, "POST", `/v1/packages/${pkg.id}/sites`, { domains: ["a.example.com", "f.example.com"] })).json;
+  assert.deepEqual(again, { added: 1, duplicates: 1, invalid: 0, overLimit: 0 });
+
+  const st = (await call(h, "GET", "/v1/state")).json;
+  assert.equal(st.packages[0].monitoring, false);
+  assert.equal(st.packages[0].sites, 6);
+  assert.ok(st.sites.every((s: any) => s.monitored === false));
+  assert.equal(st.sites.find((s: any) => s.url === "https://a.example.com/").name, "a.example.com");
+
+  for (const host of ["a", "b", "c", "d", "e", "f"]) h.siteStatus.set(`${host}.example.com`, 503);
+  const r = await tick(h, "2026-11-19T12:00:00Z");
+  assert.equal(r.due, 0, "izleme kapalı: kontrol yok");
+  assert.equal(h.pushes.length, 0);
+  const one = st.sites[0];
+  assert.equal((await call(h, "POST", `/v1/sites/${one.id}/check`, {})).status, 409);
+
+  // 6 site > 3: izleme açılamaz
+  const no = await call(h, "PATCH", `/v1/packages/${pkg.id}`, { monitoring: true });
+  assert.equal(no.status, 403);
+  assert.equal(no.json.error, "monitor-limit");
+
+  // İzlemesi açık pakete sınırı aşan toplu ekleme reddedilir
+  const mon = (await call(h, "POST", "/v1/packages", { name: "İzlenen" })).json;
+  assert.equal(mon.monitoring, true);
+  const over = await call(h, "POST", `/v1/packages/${mon.id}/sites`, { domains: ["x1.example.com", "x2.example.com", "x3.example.com", "x4.example.com"] });
+  assert.equal(over.status, 403);
+  assert.equal(over.json.error, "monitor-limit");
+  assert.equal((await call(h, "POST", `/v1/packages/${mon.id}/sites`, { domains: ["x1.example.com", "x2.example.com"], intervalMin: 15 })).json.added, 2);
+
+  // Kapatınca kontrol durur, açınca durumlar sıfırlanıp yeniden başlar
+  h.siteStatus.set("x1.example.com", 503);
+  h.siteStatus.set("x2.example.com", 200);
+  assert.equal((await tick(h, "2026-11-19T12:15:00Z")).due, 2);
+  assert.equal(h.pushes.length, 1, "x1 erişilemiyor bildirimi");
+  const off = (await call(h, "PATCH", `/v1/packages/${mon.id}`, { monitoring: false })).json;
+  assert.equal(off.monitoring, false);
+  assert.equal((await tick(h, "2026-11-19T12:30:00Z")).due, 0);
+  const on = await call(h, "PATCH", `/v1/packages/${mon.id}`, { monitoring: true });
+  assert.equal(on.status, 200);
+  const st2 = (await call(h, "GET", "/v1/state")).json;
+  assert.ok(st2.sites.filter((s: any) => s.packageId === mon.id).every((s: any) => s.status === "unknown" && s.monitored));
+  h.siteStatus.set("x1.example.com", 200);
+  await tick(h, "2026-11-19T12:45:00Z");
+  assert.equal(h.pushes.length, 1, "açılışta sahte 'düzeldi' bildirimi yok");
+
+  const adm = h.db.db.prepare("SELECT kind, text FROM admin_log WHERE kind = 'imported' ORDER BY id").all() as any[];
+  assert.deepEqual(adm.map((a) => a.text), ["Alan adları · 5", "Alan adları · 1", "İzlenen · 2"]);
 });
