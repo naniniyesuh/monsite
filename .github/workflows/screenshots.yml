@@ -63,6 +63,7 @@ jobs:
             run $lang 03-sertifikalar 15 -UpSiteTab certs
             run $lang 04-ayarlar 15 -UpSiteTab settings
             run $lang 05-ekle 15 -UpSiteAdd -UpSiteAddInterval 3
+            run $lang 06-sertifika 15 -UpSiteTab certs -UpSiteOpenCert api.example.com
             if [ "${{ inputs.check }}" = "true" ]; then
               run $lang 90-kontrol-ip-dagilimi 15 -UpSiteOpenSite d4
               run $lang 91-kontrol-acik-site 15 -UpSiteOpenSite d2

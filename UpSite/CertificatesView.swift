@@ -110,6 +110,11 @@ struct CertificatesView: View {
                 }
             }
             .refreshable { await certs.checkAll(store.sites) }
+            .onAppear {
+                // Ekran görüntüleri için: -UpSiteOpenCert alan.adi
+                let args = ProcessInfo.processInfo.arguments
+                if path.isEmpty, let i = args.firstIndex(of: "-UpSiteOpenCert"), i + 1 < args.count { path = [args[i + 1]] }
+            }
         }
     }
 }
