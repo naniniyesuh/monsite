@@ -267,6 +267,9 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
     lastCronAt: lastCron ? Number(lastCron.value) : null,
     lastPush: push?.push_at ? { at: push.push_at, result: push.push_result ?? "" } : null,
     minBuild: Number(env.MIN_APP_BUILD ?? 0) || 0,
+    // App Store'daki son sürüm (yayından sonra elle güncellenir). Apple'ın sorgu servisi yeni sürümü
+    // saatlerce geç gösterebildiği için uygulamadaki atlanabilir güncelleme hatırlatmasına ikinci kaynak.
+    latestVersion: env.LATEST_APP_VERSION || null,
     isAdmin: isAdmin(env, deviceId),
     packages: pkgs.map((p) => ({
       id: p.id,

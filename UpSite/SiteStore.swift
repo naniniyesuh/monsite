@@ -69,6 +69,7 @@ final class SiteStore: ObservableObject {
             lastCronAt = s.lastCronAt.map { Date(timeIntervalSince1970: $0 / 1000) }
             lastPush = s.lastPush
             lastRefresh = Date()
+            if !demo { UpdateChecker.shared.considerServerLatest(s.latestVersion) }
             lastError = nil
         } catch {
             lastError = error.localizedDescription

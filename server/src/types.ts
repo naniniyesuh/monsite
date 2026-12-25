@@ -30,6 +30,8 @@ export interface Env {
   MAX_SITES_PER_DEVICE?: string;
   MAX_DEVICES?: string;
   MIN_APP_BUILD?: string;
+  /** App Store'da yayındaki son sürüm, ör. "2.3" (atlanabilir güncelleme hatırlatması için) */
+  LATEST_APP_VERSION?: string;
   /** Paket başına site sınırı (varsayılan 500) */
   MAX_SITES_PER_PACKAGE?: string;
   /** İzlemesi açık pakette en fazla site (varsayılan 50) */

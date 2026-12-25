@@ -240,6 +240,15 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
+    /// Sunucunun bildirdiği son sürüm. App Store sorgusu yeni sürümü geç gösterdiğinde de hatırlatma çıksın diye.
+    func considerServerLatest(_ version: String?) {
+        guard let version, !version.isEmpty, Self.isVersion(AppInfo.version, olderThan: version) else { return }
+        if let release, !Self.isVersion(release.version, olderThan: version) { return }
+        let r = Release(version: version, notes: release?.notes)
+        release = r
+        if shouldRemind(about: r) { promptVisible = true }
+    }
+
     func notNow() {
         promptVisible = false
         guard let release else { return }
@@ -249,7 +258,12 @@ final class UpdateChecker: ObservableObject {
 
     private func apply(_ latest: Release?) {
         if let latest, Self.isVersion(AppInfo.version, olderThan: latest.version) {
+            // Sunucunun bildirdiği daha yeni bir sürüm varsa onu koru (App Store sorgusu geç güncellenebilir)
+            if let release, Self.isVersion(latest.version, olderThan: release.version) { return }
             release = latest
+        } else if let release, Self.isVersion(AppInfo.version, olderThan: release.version) {
+            // App Store sorgusu henüz eski sürümü gösteriyor; sunucudan gelen bilgi geçerli kalsın
+            return
         } else {
             release = nil
             promptVisible = false

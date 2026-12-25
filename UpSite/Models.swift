@@ -75,6 +75,8 @@ struct SiteState: Codable {
     var serverTime: Double
     var lastCronAt: Double?
     var lastPush: PushInfo?
+    /// App Store'daki son sürüm (sunucu bildirir; güncelleme hatırlatması için ikinci kaynak)
+    var latestVersion: String?
     var isAdmin: Bool?
     var packages: [SitePackage]?
     var sites: [Site]
