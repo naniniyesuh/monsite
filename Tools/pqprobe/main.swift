@@ -1,5 +1,5 @@
 // CI denemesi: PQProbe'u gerçek sunuculara karşı çalıştırır.
-// swiftc UpSite/PQProbe.swift Tools/pqprobe_main.swift -o pqprobe && ./pqprobe
+// swiftc UpSite/PQProbe.swift Tools/pqprobe/main.swift -o pqprobe && ./pqprobe
 import Foundation
 
 let cases: [(host: String, port: UInt16, expect: PQProbe.Outcome?)] = [

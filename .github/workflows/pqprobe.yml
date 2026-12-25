@@ -3,7 +3,7 @@ name: PQ probe
 # Kuantum dirençli anahtar değişimi ölçümünü (UpSite/PQProbe.swift) gerçek sunuculara karşı dener.
 on:
   push:
-    paths: ["UpSite/PQProbe.swift", "Tools/pqprobe_main.swift", ".github/workflows/pqprobe.yml"]
+    paths: ["UpSite/PQProbe.swift", "Tools/pqprobe/main.swift", ".github/workflows/pqprobe.yml"]
   workflow_dispatch:
 
 jobs:
@@ -15,5 +15,5 @@ jobs:
       - name: Derle ve çalıştır
         run: |
           sudo xcode-select -s /Applications/Xcode_16.4.app || true
-          xcrun swiftc -O UpSite/PQProbe.swift Tools/pqprobe_main.swift -o pqprobe
+          xcrun swiftc -O UpSite/PQProbe.swift Tools/pqprobe/main.swift -o pqprobe
           ./pqprobe
