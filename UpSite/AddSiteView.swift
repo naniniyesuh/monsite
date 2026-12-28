@@ -132,15 +132,46 @@ struct EditSiteView: View {
     @EnvironmentObject private var store: SiteStore
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var url = ""
     @State private var interval = CheckInterval.defaultValue
+    @State private var saving = false
+    @State private var errorText: String?
+    @State private var confirmURL = false
+
+    private var trimmedURL: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Adres gerçekten değişti mi (baştaki https:// ve sondaki / farkı sayılmaz)
+    private var urlChanged: Bool { Self.canonical(trimmedURL) != Self.canonical(site.url) }
+
+    static func canonical(_ s: String) -> String {
+        var v = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !v.lowercased().hasPrefix("http://") && !v.lowercased().hasPrefix("https://") { v = "https://" + v }
+        guard var c = URLComponents(string: v) else { return v.lowercased() }
+        c.host = c.host?.lowercased()
+        c.scheme = c.scheme?.lowercased()
+        c.fragment = nil
+        if c.path.isEmpty { c.path = "/" }
+        return c.string ?? v.lowercased()
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     TextField(L.s("add.name"), text: $name).themedRow()
-                    Text(site.url).foregroundStyle(Theme.text3).themedRow()
-                } header: { SectionLabel(text: L.s("add.site")) }
+                    TextField(L.s("add.address"), text: $url)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(urlChanged ? Theme.text : Theme.text2)
+                        .themedRow()
+                } header: {
+                    SectionLabel(text: L.s("add.site"))
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let errorText { Text(errorText).foregroundStyle(Theme.down) }
+                        Text(urlChanged ? L.s("edit.urlChangedFooter") : L.s("edit.urlFooter"))
+                    }
+                }
                 Section {
                     IntervalPicker(selection: $interval).themedRow()
                 } header: { SectionLabel(text: L.s("add.interval")) }
@@ -152,19 +183,44 @@ struct EditSiteView: View {
                 ToolbarItem(placement: .cancellationAction) { Button(L.s("action.cancel")) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L.s("action.save")) {
-                        Task {
-                            await store.update(site, name: name == site.name ? nil : name,
-                                               interval: interval == site.intervalMin ? nil : interval)
-                            dismiss()
-                        }
+                        if urlChanged { confirmURL = true } else { save() }
                     }
                     .fontWeight(.bold)
+                    .disabled(saving || trimmedURL.isEmpty)
                 }
+            }
+            .confirmationDialog(L.s("edit.urlConfirm"), isPresented: $confirmURL, titleVisibility: .visible) {
+                Button(L.s("edit.urlConfirmAction")) { save() }
+                Button(L.s("action.cancel"), role: .cancel) {}
+            } message: {
+                Text(L.s("edit.urlConfirmMessage"))
             }
             .onAppear {
                 name = site.name
+                url = site.url
                 interval = CheckInterval.clamp(site.intervalMin)
             }
+        }
+    }
+}
+
+extension EditSiteView {
+    fileprivate func save() {
+        saving = true
+        Task {
+            do {
+                if urlChanged { try await store.changeURL(site, to: trimmedURL) }
+                let fresh = store.site(site.id) ?? site
+                // Adres değişince sunucu adı yeni adrese göre koyar; kullanıcı adı elle değiştirdiyse onu gönder.
+                let newName: String? = (name == site.name) ? nil : name
+                if newName != nil || interval != fresh.intervalMin {
+                    await store.update(fresh, name: newName, interval: interval == fresh.intervalMin ? nil : interval)
+                }
+                dismiss()
+            } catch {
+                errorText = error.localizedDescription
+            }
+            saving = false
         }
     }
 }

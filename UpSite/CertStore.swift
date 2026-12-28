@@ -12,6 +12,8 @@ final class CertStore: ObservableObject {
     @Published private(set) var records: [String: CertRecord] = [:]
     @Published private(set) var checking: Set<String> = []
     @Published private(set) var lastCheckAll: Date?
+    /// Paket düzeyinde "tümünü kontrol et" sürerken: paket kimliği → (biten, toplam)
+    @Published private(set) var packageProgress: [String: (done: Int, total: Int)] = [:]
 
     private let key = "certRecords"
     private let demo = ProcessInfo.processInfo.arguments.contains("-UpSiteDemo")
@@ -89,6 +91,28 @@ final class CertStore: ObservableObject {
         let keep = Set(hosts)
         records = records.filter { keep.contains($0.key) }
         save()
+        scheduleReminders()
+    }
+
+    /// Bir paketteki tüm alan adlarını şimdi kontrol eder (sertifika ve PQ). Diğer kayıtlara dokunmaz.
+    func checkPackage(_ packageId: String, hosts: [String]) async {
+        guard packageProgress[packageId] == nil, !hosts.isEmpty else { return }
+        packageProgress[packageId] = (0, hosts.count)
+        defer { packageProgress[packageId] = nil }
+        if demo {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            return
+        }
+        await withTaskGroup(of: Void.self) { group in
+            var it = hosts.makeIterator()
+            for _ in 0..<min(8, hosts.count) {
+                if let h = it.next() { group.addTask { await self.check(h) } }
+            }
+            while await group.next() != nil {
+                if let p = packageProgress[packageId] { packageProgress[packageId] = (p.done + 1, p.total) }
+                if let h = it.next() { group.addTask { await self.check(h) } }
+            }
+        }
         scheduleReminders()
     }
 

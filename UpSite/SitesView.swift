@@ -33,6 +33,14 @@ struct SitesView: View {
                             .foregroundStyle(Theme.warn)
                             .themedRow()
                     }
+                } else if store.probeOffline {
+                    Section {
+                        Label(store.probe?.seen.map { L.s("probe.offlineSince", SiteText.relative($0)) } ?? L.s("probe.offline"),
+                              systemImage: "antenna.radiowaves.left.and.right.slash")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.warn)
+                            .themedRow()
+                    }
                 } else if store.serverLate {
                     Section {
                         Label(L.s("server.late"), systemImage: "clock.badge.exclamationmark")
@@ -67,6 +75,10 @@ struct SitesView: View {
                     let defaultCollapsed = !pkg.isMonitoring
                     let collapsed = collapse.isCollapsed("sites", pkg.id, default: defaultCollapsed)
                     Section {
+                        if pkg.inMaintenance || pkg.quietEnd.map({ $0 > Date() }) == true {
+                            MaintenanceBanner(pkg: pkg)
+                                .themedRow()
+                        }
                         if !collapsed {
                             ForEach(list) { site in
                                 NavigationLink(value: SitesRoute.site(site.id)) { SiteRow(site: site, showBars: false) }
@@ -76,6 +88,12 @@ struct SitesView: View {
                                             Task { await store.delete(site) }
                                         } label: { Label(L.s("action.delete"), systemImage: "trash") }
                                         if site.isMonitored {
+                                            Button {
+                                                Task { await store.setMuted(site, !site.isMuted) }
+                                            } label: {
+                                                Label(site.isMuted ? L.s("mute.off") : L.s("mute.on"), systemImage: site.isMuted ? "bell" : "bell.slash")
+                                            }
+                                            .tint(Theme.paused)
                                             Button {
                                                 Task { await store.update(site, paused: !site.paused) }
                                             } label: {
@@ -104,8 +122,26 @@ struct SitesView: View {
                             if !pkg.isMonitoring {
                                 HeaderPill(text: L.s("package.monitoringOffShort"), icon: "pause.fill", color: Theme.paused, bg: Theme.pausedBg)
                             }
+                            if pkg.inMaintenance {
+                                HeaderPill(text: L.s("maintenance.short"), icon: "wrench.and.screwdriver.fill", color: Theme.warn, bg: Theme.warnBg)
+                            }
+                            if pkg.isMuted {
+                                HeaderPill(text: "", icon: "bell.slash.fill", color: Theme.text3, bg: Theme.pausedBg)
+                            }
                         }
                         .contextMenu {
+                            if pkg.isMonitoring {
+                                Button {
+                                    Task { try? await store.setMaintenance(pkg, !pkg.inMaintenance) }
+                                } label: {
+                                    Label(pkg.inMaintenance ? L.s("maintenance.end") : L.s("maintenance.start"), systemImage: "wrench.and.screwdriver")
+                                }
+                            }
+                            Button {
+                                Task { await store.setPackageMuted(pkg, !pkg.isMuted) }
+                            } label: {
+                                Label(pkg.isMuted ? L.s("mute.packageOff") : L.s("mute.packageOn"), systemImage: pkg.isMuted ? "bell" : "bell.slash")
+                            }
                             Button {
                                 Task { try? await store.setMonitoring(pkg, !pkg.isMonitoring) }
                             } label: {
@@ -164,6 +200,43 @@ struct SitesView: View {
     }
 }
 
+/// Paket bakımdayken (ya da bakım yeni bittiyse) bölümün başında görünen bant.
+struct MaintenanceBanner: View {
+    @EnvironmentObject private var store: SiteStore
+    let pkg: SitePackage
+    @State private var busy = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "wrench.and.screwdriver.fill").foregroundStyle(Theme.warn)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pkg.inMaintenance ? L.s("maintenance.on") : L.s("maintenance.grace"))
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                Text(detail).font(.caption).foregroundStyle(Theme.text3)
+            }
+            Spacer(minLength: 8)
+            if pkg.inMaintenance {
+                Button(L.s("maintenance.endShort")) {
+                    busy = true
+                    Task { try? await store.setMaintenance(pkg, false); busy = false }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .disabled(busy)
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var detail: String {
+        if pkg.inMaintenance {
+            return pkg.maintenanceStart.map { L.s("maintenance.since", SiteText.span(from: $0)) } ?? L.s("maintenance.onDetail")
+        }
+        return L.s("maintenance.graceDetail")
+    }
+}
+
 private struct SummaryCard: View {
     @EnvironmentObject private var store: SiteStore
 
@@ -199,8 +272,16 @@ struct SiteRow: View {
         HStack(alignment: showBars ? .top : .center, spacing: 12) {
             StatusLight(status: site.displayStatus)
             VStack(alignment: .leading, spacing: 3) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(site.name).font(.body.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                    if site.isMuted {
+                        Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(Theme.text3)
+                            .accessibilityLabel(L.s("mute.label"))
+                    }
+                    if site.isMonitored, site.abroad?.isDown == true {
+                        Image(systemName: "globe").font(.caption2).foregroundStyle(Theme.warn)
+                            .accessibilityLabel(L.s("abroad.downShort"))
+                    }
                     Spacer(minLength: 8)
                     if showBars {
                         Text(site.codeText).font(.footnote.weight(.bold)).foregroundStyle(Theme.down)

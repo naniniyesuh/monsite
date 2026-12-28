@@ -67,6 +67,8 @@ jobs:
             if [ "${{ inputs.check }}" = "true" ]; then
               run $lang 90-kontrol-ip-dagilimi 15 -UpSiteOpenSite d4
               run $lang 91-kontrol-acik-site 15 -UpSiteOpenSite d2
+              run $lang 92-kontrol-yurtdisi 15 -UpSiteOpenSite d3
+              run $lang 93-kontrol-rapor 15 -UpSiteTab certs -UpSiteReport p3
             fi
           done
           ls -la shots

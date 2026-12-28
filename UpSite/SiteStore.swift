@@ -11,6 +11,8 @@ final class SiteStore: ObservableObject {
     @Published private(set) var sites: [Site] = []
     @Published private(set) var packages: [SitePackage] = []
     @Published private(set) var isAdmin = false
+    /// Türkiye kontrol noktasının durumu (2.3.1 sunucusu); nil: eski sunucu ya da demo
+    @Published private(set) var probe: SiteState.Probe?
     @Published private(set) var lastCronAt: Date?
     /// Sunucunun bu cihaza son bildirim denemesi (zaman, "sent" ya da hata).
     @Published private(set) var lastPush: SiteState.PushInfo?
@@ -33,6 +35,7 @@ final class SiteStore: ObservableObject {
     private init() {
         if demo {
             (packages, sites, lastCronAt) = DemoData.state()
+            probe = DemoData.probe
             loadedOnce = true
             let args = ProcessInfo.processInfo.arguments
             if let i = args.firstIndex(of: "-UpSiteOpenSite"), i + 1 < args.count { openSiteId = args[i + 1] }
@@ -44,6 +47,11 @@ final class SiteStore: ObservableObject {
     var upCount: Int { sites.filter { $0.displayStatus == .up }.count }
 
     func sites(in pkg: SitePackage) -> [Site] { sites.filter { $0.packageId == pkg.id } }
+
+    /// Ana durum Türkiye'den mi belirleniyor (kontrol noktası bağlı)
+    var turkeyProbe: Bool { probe?.isTurkey ?? false }
+    /// Türkiye kontrol noktası çevrimdışı: durumlar donmuş olabilir, bildirimler bekletiliyor
+    var probeOffline: Bool { turkeyProbe && probe?.online == false }
     func package(_ id: String?) -> SitePackage? { packages.first { $0.id == id } }
 
     /// Sunucu kontrolleri gecikiyor mu (son tur 5 dakikadan eski)?
@@ -66,6 +74,7 @@ final class SiteStore: ObservableObject {
             sites = s.sites
             packages = s.packages ?? []
             isAdmin = s.isAdmin ?? false
+            probe = s.probe
             lastCronAt = s.lastCronAt.map { Date(timeIntervalSince1970: $0 / 1000) }
             lastPush = s.lastPush
             lastRefresh = Date()
@@ -95,6 +104,38 @@ final class SiteStore: ObservableObject {
             Task { try? await Task.sleep(nanoseconds: 4_000_000_000); await self.refresh() }
         }
         return site
+    }
+
+    /// Sitenin adresini değiştirir; sunucu siteyi yeni eklenmiş gibi sıfırlar (geçmiş silinir). Hata fırlatır (ör. aynı adres pakette var).
+    func changeURL(_ site: Site, to url: String) async throws {
+        guard let i = sites.firstIndex(where: { $0.id == site.id }) else { return }
+        if demo {
+            sites[i].url = url.hasPrefix("http") ? url : "https://" + url
+            sites[i].status = "unknown"; sites[i].recent = []; sites[i].lastCode = nil
+            return
+        }
+        let updated = try await api.updateSite(site.id, ["url": url])
+        if let j = sites.firstIndex(where: { $0.id == site.id }) { sites[j] = updated }
+        histories[site.id] = nil
+        HistoryCache.save(histories)
+        Prefs.shared.certExcluded.remove(site.id)
+        Task { try? await Task.sleep(nanoseconds: 5_000_000_000); await self.refresh() }
+    }
+
+    /// Bu telefonda sitenin bildirimlerini sessize alır / açar (izleme sürer).
+    func setMuted(_ site: Site, _ on: Bool) async {
+        guard let i = sites.firstIndex(where: { $0.id == site.id }) else { return }
+        sites[i].muted = on
+        if demo { return }
+        do {
+            var updated = try await api.updateSite(site.id, ["muted": on])
+            if updated.recent.isEmpty { updated.recent = sites[i].recent; updated.lastCheckAt = sites[i].lastCheckAt; updated.lastCode = sites[i].lastCode }
+            if let j = sites.firstIndex(where: { $0.id == site.id }) { sites[j] = updated }
+            lastError = nil
+        } catch {
+            if let j = sites.firstIndex(where: { $0.id == site.id }) { sites[j].muted = !on }
+            lastError = error.localizedDescription
+        }
     }
 
     func update(_ site: Site, name: String? = nil, interval: Int? = nil, notifyDown: Bool? = nil, notifyUp: Bool? = nil, paused: Bool? = nil) async {
@@ -137,12 +178,44 @@ final class SiteStore: ObservableObject {
     func checkNow(_ site: Site) async {
         if demo { return }
         do {
-            let s = try await api.checkNow(site.id)
+            var s = try await api.checkNow(site.id)
+            if s.recent.isEmpty, let old = sites.first(where: { $0.id == s.id }) { s.recent = old.recent; s.lastCheckAt = old.lastCheckAt }
             if let i = sites.firstIndex(where: { $0.id == s.id }) { sites[i] = s }
             lastError = nil
+            // Türkiye kontrol noktası isteği birkaç saniye içinde alır (en geç ~30 sn); sonucu bekle.
+            if s.checkPending == true {
+                for _ in 0..<12 {
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    await refresh()
+                    if self.site(site.id)?.checkPending != true { break }
+                }
+            }
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    /// Paketteki tüm siteleri şimdi kontrol eder (izleme açıksa sunucuda/Türkiye'den). Kaç site istendiğini döner.
+    @discardableResult
+    func checkAll(_ pkg: SitePackage) async -> Int {
+        guard pkg.isMonitoring, !demo else { return 0 }
+        let list = sites(in: pkg).filter { !$0.paused }
+        await withTaskGroup(of: Void.self) { group in
+            var running = 0
+            for s in list {
+                if running >= 6 { _ = await group.next(); running -= 1 }
+                group.addTask { [api] in _ = try? await api.checkNow(s.id) }
+                running += 1
+            }
+        }
+        await refresh()
+        if turkeyProbe {
+            for _ in 0..<12 where sites(in: pkg).contains(where: { $0.checkPending == true }) {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                await refresh()
+            }
+        }
+        return list.count
     }
 
     func history(_ site: Site) async -> SiteHistory? {
@@ -184,6 +257,34 @@ final class SiteStore: ObservableObject {
         let p = try await api.updatePackage(pkg.id, ["monitoring": on])
         if let j = packages.firstIndex(where: { $0.id == p.id }) { packages[j] = p }
         await refresh()
+    }
+
+    /// Bakım modu (paketin tüm üyeleri için): açıkken bildirim gitmez; kapatınca 5 dk daha sessiz kalınır.
+    func setMaintenance(_ pkg: SitePackage, _ on: Bool) async throws {
+        guard let i = packages.firstIndex(where: { $0.id == pkg.id }) else { return }
+        if demo {
+            packages[i].maintenance = on
+            packages[i].maintenanceSince = on ? Date().timeIntervalSince1970 * 1000 : nil
+            packages[i].quietUntil = on ? nil : (Date().timeIntervalSince1970 + 300) * 1000
+            return
+        }
+        let p = try await api.updatePackage(pkg.id, ["maintenance": on])
+        if let j = packages.firstIndex(where: { $0.id == p.id }) { packages[j] = p }
+    }
+
+    /// Bu telefonda paketin bildirimlerini sessize alır / açar.
+    func setPackageMuted(_ pkg: SitePackage, _ on: Bool) async {
+        guard let i = packages.firstIndex(where: { $0.id == pkg.id }) else { return }
+        packages[i].muted = on
+        if demo { return }
+        do {
+            let p = try await api.updatePackage(pkg.id, ["muted": on])
+            if let j = packages.firstIndex(where: { $0.id == p.id }) { packages[j] = p }
+            lastError = nil
+        } catch {
+            if let j = packages.firstIndex(where: { $0.id == pkg.id }) { packages[j].muted = !on }
+            lastError = error.localizedDescription
+        }
     }
 
     /// Dosyadan okunan alan adlarını pakete ekler.

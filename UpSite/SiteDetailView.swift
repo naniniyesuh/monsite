@@ -61,6 +61,22 @@ struct SiteDetailView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
 
+                if site.isMonitored, store.turkeyProbe {
+                    VantageCard(site: site, offline: store.probeOffline, probeSeen: store.probe?.seen)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+                if let pkg = store.package(site.packageId), site.isMonitored, pkg.inMaintenance || pkg.quietEnd.map({ $0 > Date() }) == true {
+                    MaintenanceBanner(pkg: pkg)
+                        .padding(12)
+                        .background(Theme.warnBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.warnBorder))
+                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+
                 HStack(spacing: 8) {
                     Button { pickingInterval = true } label: {
                         fact(CheckInterval.label(site.intervalMin), L.s("detail.interval"), editable: true)
@@ -169,12 +185,24 @@ struct SiteDetailView: View {
             }
 
             Section {
-                Toggle(L.s("notify.down"), isOn: Binding(get: { site.notifyDown }, set: { v in Task { await store.update(site, notifyDown: v) } }))
-                    .themedRow()
-                Toggle(L.s("notify.up"), isOn: Binding(get: { site.notifyUp }, set: { v in Task { await store.update(site, notifyUp: v) } }))
-                    .themedRow()
+                Toggle(isOn: Binding(get: { site.isMuted }, set: { v in Task { await store.setMuted(site, v) } })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L.s("mute.siteTitle"))
+                        Text(L.s("mute.siteHint")).font(.footnote).foregroundStyle(Theme.text3)
+                    }
+                }
+                .tint(Theme.accent)
+                .themedRow()
+                if !site.isMuted {
+                    Toggle(L.s("notify.down"), isOn: Binding(get: { site.notifyDown }, set: { v in Task { await store.update(site, notifyDown: v) } }))
+                        .themedRow()
+                    Toggle(L.s("notify.up"), isOn: Binding(get: { site.notifyUp }, set: { v in Task { await store.update(site, notifyUp: v) } }))
+                        .themedRow()
+                }
             } header: {
                 SectionLabel(text: L.s("detail.notifications"))
+            } footer: {
+                if store.package(site.packageId)?.isMuted == true { Text(L.s("mute.packageMutedNote")) }
             }
             .tint(Theme.barUp)
 
@@ -190,7 +218,7 @@ struct SiteDetailView: View {
                 } label: {
                     HStack {
                         if checking { ProgressView().tint(.white) }
-                        Text(checking ? L.s("detail.checking") : L.s("detail.checkNow"))
+                        Text(checking ? (store.turkeyProbe ? L.s("detail.checkingTR") : L.s("detail.checking")) : L.s("detail.checkNow"))
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
@@ -258,6 +286,73 @@ struct SiteDetailView: View {
         if e.kind == "up" { return L.s("event.up") }
         if let c = e.code { return L.s("event.downCode", c) }
         return L.s("event.down") + " · " + L.s("error.kind.\(e.error ?? "connect")")
+    }
+}
+
+/// Türkiye kontrol noktası varken: ana durum Türkiye'den, yurt dışından erişim bilgi olarak.
+private struct VantageCard: View {
+    let site: Site
+    let offline: Bool
+    let probeSeen: Date?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            row(flag: "🇹🇷", title: L.s("vantage.turkey"), value: turkeyText, color: turkeyColor, note: offline ? probeSeen.map { L.s("probe.offlineSince", SiteText.relative($0)) } ?? L.s("probe.offline") : nil)
+            Divider().overlay(Theme.divider)
+            row(flag: "🌍", title: L.s("vantage.abroad"), value: abroadText, color: abroadColor, note: abroadNote)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.divider))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func row(flag: String, title: String, value: String, color: Color, note: String?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(flag).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(title).font(.subheadline).foregroundStyle(Theme.text2)
+                    Spacer(minLength: 8)
+                    Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(color)
+                }
+                if let note { Text(note).font(.caption).foregroundStyle(Theme.text3) }
+            }
+        }
+    }
+
+    private var turkeyText: String {
+        switch site.displayStatus {
+        case .up: return L.s("status.up")
+        case .down: return L.s("status.down")
+        default: return L.s("status.unknown")
+        }
+    }
+    private var turkeyColor: Color { site.displayStatus == .up ? Theme.up : site.displayStatus == .down ? Theme.down : Theme.text3 }
+
+    private var abroadText: String {
+        guard let a = site.abroad else { return "—" }
+        switch a.status {
+        case "up": return L.s("status.up")
+        case "down": return L.s("status.down")
+        default: return L.s("abroad.notYet")
+        }
+    }
+    private var abroadColor: Color {
+        guard let a = site.abroad else { return Theme.text3 }
+        return a.status == "up" ? Theme.up : a.status == "down" ? Theme.warn : Theme.text3
+    }
+    private var abroadNote: String? {
+        guard let a = site.abroad else { return nil }
+        var parts: [String] = []
+        if a.isDown {
+            if let c = a.code { parts.append("HTTP \(c)") } else if let e = a.error { parts.append(L.s("error.kind.\(e)")) }
+            if let since = a.sinceDate { parts.append(L.s("site.downFor", SiteText.span(from: since))) }
+        }
+        if let at = a.checkedAt { parts.append(L.s("abroad.checked", SiteText.relative(at))) }
+        if a.isDown { parts.append(L.s("abroad.noNotify")) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

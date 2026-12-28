@@ -7,6 +7,7 @@ struct CertificatesView: View {
     @EnvironmentObject private var collapse: CollapseState
     @State private var filter = 0
     @State private var path: [String] = []
+    @State private var reportFor: SitePackage?
 
     /// Paketteki, sertifikası takip edilen benzersiz alan adları
     private func hosts(_ pkg: SitePackage) -> [String] { certs.trackedHosts(store.sites(in: pkg)) }
@@ -81,13 +82,19 @@ struct CertificatesView: View {
                             }
                         }
                     } header: {
+                        let progress = certs.packageProgress[pkg.id]
                         CollapsibleHeader(title: pkg.name, collapsed: collapsed,
-                                          toggle: { collapse.toggle("certs", pkg.id, default: defaultCollapsed) }) {
-                            HeaderPill(text: "\(list.count)")
-                            let soon = list.filter(isExpiring).count
-                            if soon > 0 { HeaderPill(text: "\(soon)", icon: "exclamationmark.triangle.fill", color: Theme.warn, bg: Theme.warnBg) }
-                            let noPQ = list.filter { $0.pq == false }.count
-                            if noPQ > 0 && filter != 3 { HeaderPill(text: L.s("certs.noPQCount", noPQ), color: Theme.text3) }
+                                          toggle: { collapse.toggle("certs", pkg.id, default: defaultCollapsed) },
+                                          refresh: { Task { await certs.checkPackage(pkg.id, hosts: hosts(pkg)) } },
+                                          refreshing: progress != nil,
+                                          report: { reportFor = pkg }) {
+                            if let progress {
+                                HeaderPill(text: "\(progress.done)/\(progress.total)", color: Theme.accent)
+                            } else {
+                                HeaderPill(text: "\(list.count)")
+                                let soon = list.filter(isExpiring).count
+                                if soon > 0 { HeaderPill(text: "\(soon)", icon: "exclamationmark.triangle.fill", color: Theme.warn, bg: Theme.warnBg) }
+                            }
                         }
                     } footer: {
                         if pkg.id == groups.last?.0.id { Text(L.s("certs.footer")) }
@@ -110,10 +117,13 @@ struct CertificatesView: View {
                 }
             }
             .refreshable { await certs.checkAll(store.sites) }
+            .sheet(item: $reportFor) { pkg in CertReportView(packageId: pkg.id) }
             .onAppear {
                 // Ekran görüntüleri için: -UpSiteOpenCert alan.adi
                 let args = ProcessInfo.processInfo.arguments
                 if path.isEmpty, let i = args.firstIndex(of: "-UpSiteOpenCert"), i + 1 < args.count { path = [args[i + 1]] }
+                // Ekran görüntüleri için: -UpSiteReport paketKimliği
+                if reportFor == nil, let i = args.firstIndex(of: "-UpSiteReport"), i + 1 < args.count { reportFor = store.package(args[i + 1]) }
             }
         }
     }

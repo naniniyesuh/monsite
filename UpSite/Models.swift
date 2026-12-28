@@ -28,6 +28,25 @@ struct Site: Identifiable, Codable, Hashable {
     var ips: [String]? = nil
     /// Paketin erişilebilirlik izlemesi kapalıysa false (2.3 öncesi sunucuda yok: açık sayılır)
     var monitored: Bool? = nil
+    /// Bu telefonda sessize alındı: izleme sürer, bildirim gelmez (2.3.1)
+    var muted: Bool? = nil
+    /// Türkiye kontrol noktası varken yurt dışından (Cloudflare) erişim durumu; yalnızca bilgi (2.3.1)
+    var abroad: Abroad? = nil
+    /// "Şimdi kontrol et" Türkiye kontrol noktasına iletildi, sonuç birkaç saniye içinde gelir (2.3.1)
+    var checkPending: Bool? = nil
+
+    struct Abroad: Codable, Hashable {
+        var status: String
+        var since: Double?
+        var code: Int?
+        var error: String?
+        var at: Double?
+        var isDown: Bool { status == "down" }
+        var sinceDate: Date? { since.map { Date(timeIntervalSince1970: $0 / 1000) } }
+        var checkedAt: Date? { at.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    }
+
+    var isMuted: Bool { muted ?? false }
 
     /// Sunucu bu siteyi düzenli kontrol ediyor mu
     var isMonitored: Bool { monitored ?? true }
@@ -78,8 +97,19 @@ struct SiteState: Codable {
     /// App Store'daki son sürüm (sunucu bildirir; güncelleme hatırlatması için ikinci kaynak)
     var latestVersion: String?
     var isAdmin: Bool?
+    /// Türkiye kontrol noktası (2.3.1): mode "tr" ise ana durum Türkiye'den belirlenir
+    var probe: Probe?
     var packages: [SitePackage]?
     var sites: [Site]
+
+    struct Probe: Codable, Hashable {
+        var mode: String
+        var online: Bool?
+        var seenAt: Double?
+        var netFailAt: Double?
+        var isTurkey: Bool { mode == "tr" }
+        var seen: Date? { seenAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    }
 }
 
 /// Ortak site paketi: üyeler aynı siteleri görür, her site bir kez kontrol edilir.
@@ -93,9 +123,20 @@ struct SitePackage: Identifiable, Codable, Hashable {
     var timeoutS: Int
     /// Erişilebilirlik izleme açık mı (2.3 öncesi sunucuda yok: açık sayılır)
     var monitoring: Bool? = nil
+    /// Bakım modu (tüm üyeler için): açıkken bildirim gitmez (2.3.1)
+    var maintenance: Bool? = nil
+    var maintenanceSince: Double? = nil
+    /// Bakım kapatıldıktan sonraki sessiz sürenin sonu (ms)
+    var quietUntil: Double? = nil
+    /// Bu telefonda paket sessize alındı (2.3.1)
+    var muted: Bool? = nil
     var createdAt: Double
 
     var isMonitoring: Bool { monitoring ?? true }
+    var inMaintenance: Bool { maintenance ?? false }
+    var isMuted: Bool { muted ?? false }
+    var maintenanceStart: Date? { maintenanceSince.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    var quietEnd: Date? { quietUntil.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
     /// XXXX-XXXX-XXXX
     var prettyKey: String { SitePackage.pretty(key) }

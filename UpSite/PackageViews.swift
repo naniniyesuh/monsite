@@ -14,6 +14,7 @@ struct PackageView: View {
     @State private var pickingFile = false
     @State private var importing: ImportItem?
     @State private var monitorError: String?
+    @State private var showingFormat = false
 
     enum Confirm: Identifiable { case rotate, leave, delete; var id: Self { self } }
 
@@ -61,6 +62,10 @@ struct PackageView: View {
                     Label(L.s("import.fromFile"), systemImage: "doc.text")
                 }
                 .themedRow()
+                Button { showingFormat = true } label: {
+                    Label(L.s("import.formatTitle"), systemImage: "questionmark.circle")
+                }
+                .themedRow()
             } header: {
                 SectionLabel(text: L.s("package.sitesSection"))
             } footer: {
@@ -68,6 +73,36 @@ struct PackageView: View {
                     if let monitorError { Text(monitorError).foregroundStyle(Theme.down) }
                     Text(L.s("import.footer"))
                 }
+            }
+
+            Section {
+                if pkg.isMonitoring {
+                    Toggle(isOn: Binding(get: { pkg.inMaintenance }, set: { on in
+                        Task {
+                            do { try await store.setMaintenance(pkg, on); monitorError = nil } catch { monitorError = error.localizedDescription }
+                        }
+                    })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.s("maintenance.title"))
+                            Text(pkg.inMaintenance ? L.s("maintenance.onHint") : L.s("maintenance.offHint"))
+                                .font(.footnote).foregroundStyle(Theme.text3)
+                        }
+                    }
+                    .tint(Theme.warn)
+                    .themedRow()
+                }
+                Toggle(isOn: Binding(get: { pkg.isMuted }, set: { on in Task { await store.setPackageMuted(pkg, on) } })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L.s("mute.packageTitle"))
+                        Text(L.s("mute.packageHint")).font(.footnote).foregroundStyle(Theme.text3)
+                    }
+                }
+                .tint(Theme.accent)
+                .themedRow()
+            } header: {
+                SectionLabel(text: L.s("notifications.section"))
+            } footer: {
+                Text(pkg.isMonitoring ? L.s("maintenance.footer") : L.s("mute.packageFooter"))
             }
 
             Section {
@@ -141,6 +176,7 @@ struct PackageView: View {
         .sheet(item: $importing) { item in
             ImportSitesView(packageId: pkg.id, parsed: item.parsed)
         }
+        .sheet(isPresented: $showingFormat) { ImportFormatView() }
         .navigationTitle(pkg.name)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { name = pkg.name }
@@ -572,5 +608,63 @@ struct ImportSitesView: View {
             }
             working = false
         }
+    }
+}
+
+
+/// Dosyadan ekleme için dosya biçimi, sınırlar ve paylaşılabilir örnek dosya.
+struct ImportFormatView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    /// Örnek dosyanın içeriği (açıklama satırları # ile başlar ve yok sayılır)
+    static var sample: String { L.s("import.sampleFile") }
+
+    private var sampleURL: URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(L.s("import.sampleFileName"))
+        try? Self.sample.data(using: .utf8)?.write(to: url, options: .atomic)
+        return url
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    rule("text.alignleft", L.s("import.rule.lines"))
+                    rule("link", L.s("import.rule.domain"))
+                    rule("arrow.turn.down.right", L.s("import.rule.path"))
+                    rule("scissors", L.s("import.rule.cleanup"))
+                    rule("textformat", L.s("import.rule.encoding"))
+                    rule("number", L.s("import.rule.comments"))
+                } header: { SectionLabel(text: L.s("import.formatRules")) }
+
+                Section {
+                    rule("square.stack.3d.up", L.s("import.limit.package"))
+                    rule("waveform.path.ecg", L.s("import.limit.monitored"))
+                    rule("doc.on.doc", L.s("import.limit.duplicates"))
+                } header: { SectionLabel(text: L.s("import.formatLimits")) }
+
+                Section {
+                    Text(Self.sample)
+                        .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(Theme.text2)
+                        .textSelection(.enabled)
+                        .themedRow()
+                    ShareLink(item: sampleURL) {
+                        Label(L.s("import.shareSample"), systemImage: "square.and.arrow.up")
+                    }
+                    .themedRow()
+                } header: { SectionLabel(text: L.s("import.sample")) }
+            }
+            .listStyle(.insetGrouped)
+            .themedList()
+            .navigationTitle(L.s("import.formatTitle"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L.s("action.done")) { dismiss() } } }
+        }
+    }
+
+    private func rule(_ icon: String, _ text: String) -> some View {
+        Label { Text(text).font(.subheadline).foregroundStyle(Theme.text) } icon: { Image(systemName: icon).foregroundStyle(Theme.accent) }
+            .themedRow()
     }
 }

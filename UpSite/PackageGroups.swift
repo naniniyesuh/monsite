@@ -25,6 +25,11 @@ struct CollapsibleHeader<Badges: View>: View {
     let collapsed: Bool
     let toggle: () -> Void
     var openPackage: (() -> Void)? = nil
+    /// Sertifikalar sekmesi: paketteki tüm siteleri şimdi kontrol et
+    var refresh: (() -> Void)? = nil
+    var refreshing = false
+    /// Sertifikalar sekmesi: paket raporu
+    var report: (() -> Void)? = nil
     @ViewBuilder var badges: () -> Badges
 
     var body: some View {
@@ -50,6 +55,29 @@ struct CollapsibleHeader<Badges: View>: View {
             .accessibilityValue(collapsed ? L.s("section.collapsed") : L.s("section.expanded"))
             .accessibilityHint(L.s("section.toggleHint"))
 
+            if let report {
+                Button(action: report) {
+                    Image(systemName: "chart.bar.doc.horizontal")
+                        .font(.body)
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 32, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.s("report.open"))
+            }
+            if let refresh {
+                Button(action: refresh) {
+                    Group {
+                        if refreshing { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "arrow.clockwise").font(.body) }
+                    }
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 32, height: 28)
+                }
+                .buttonStyle(.plain)
+                .disabled(refreshing)
+                .accessibilityLabel(L.s("certs.checkAll"))
+            }
             if let openPackage {
                 Button(action: openPackage) {
                     Image(systemName: "ellipsis.circle")
@@ -75,7 +103,7 @@ struct HeaderPill: View {
     var body: some View {
         HStack(spacing: 3) {
             if let icon { Image(systemName: icon) }
-            Text(text)
+            if !text.isEmpty { Text(text) }
         }
         .font(.caption2.weight(.semibold))
         .foregroundStyle(color)
@@ -84,8 +112,11 @@ struct HeaderPill: View {
     }
 }
 
-/// Dosyadan okunan alan adı listesi: satır başına bir alan adı. Şema, yol, port ve kullanıcı bilgisi atılır.
+/// Dosyadan okunan site listesi: satır başına bir site. Yalnızca alan adı varsa site "https://alanadi/" olarak
+/// eklenir (sertifika takibi için); satırda yol varsa ("ornek.gov.tr/portal") tam adres korunur. Port ve
+/// kullanıcı bilgisi atılır. Sunucu aynı kuralı uygular (normalizeImport).
 enum DomainList {
+    /// hosts: sunucuya gönderilecek girdiler (alan adı ya da tam adres)
     struct Parsed { var hosts: [String]; var invalid: Int; var duplicates: Int }
 
     static func parse(_ text: String) -> Parsed {
@@ -95,10 +126,25 @@ enum DomainList {
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}\"'"))
             if line.isEmpty || line.hasPrefix("#") { continue }
-            guard let host = host(from: line) else { invalid += 1; continue }
-            if seen.insert(host).inserted { hosts.append(host) } else { duplicates += 1 }
+            guard let entry = entry(from: line) else { invalid += 1; continue }
+            if seen.insert(entry).inserted { hosts.append(entry) } else { duplicates += 1 }
         }
         return Parsed(hosts: hosts, invalid: invalid, duplicates: duplicates)
+    }
+
+    /// Bir satırı girdiye çevirir: "ornek.gov.tr" ya da "https://ornek.gov.tr/portal". Geçersizse nil.
+    static func entry(from line: String) -> String? {
+        let first = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "," || $0 == ";" }).first.map(String.init) ?? ""
+        guard let host = host(from: first) else { return nil }
+        var rest = first
+        let scheme = rest.lowercased().hasPrefix("http://") ? "http" : "https"
+        if let r = rest.range(of: "://") { rest = String(rest[r.upperBound...]) }
+        guard let i = rest.firstIndex(where: { $0 == "/" || $0 == "?" }) else { return host }
+        var tail = String(rest[i...])
+        if let hash = tail.firstIndex(of: "#") { tail = String(tail[..<hash]) }
+        if tail == "/" || tail == "?" || tail.isEmpty { return host }
+        if !tail.hasPrefix("/") { tail = "/" + tail }
+        return "\(scheme)://\(host)\(tail)"
     }
 
     static func host(from line: String) -> String? {

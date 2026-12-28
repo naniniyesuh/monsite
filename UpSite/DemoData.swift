@@ -27,6 +27,9 @@ enum DemoData {
              ips: paused ? nil : (id == "d4" ? ["203.0.113.24"] : ["198.51.100.\(10 + (Int(id.dropFirst()) ?? 0))"]))
     }
 
+    /// Türkiye kontrol noktası bağlı ve çevrimiçi
+    static var probe: SiteState.Probe { .init(mode: "tr", online: true, seenAt: ms(Date().addingTimeInterval(-8)), netFailAt: nil) }
+
     static func state() -> ([SitePackage], [Site], Date?) {
         let created = Date().addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000
         let packages = [
@@ -35,7 +38,7 @@ enum DemoData {
             SitePackage(id: "p3", name: L.current == .tr ? "Kurum alan adları" : "Org domains", key: "M4KD8QW2ZP7H", isOwner: true, members: 3, retries: 2, timeoutS: 15,
                         monitoring: false, createdAt: created),
         ]
-        let sites = [
+        var sites = [
             site("d1", "https://shop.example.com/", "shop.example.com", 2, status: "down", sinceH: 0.25, recent: recent(2, downAt: [0, 1], code: 503), code: 503, pkg: "p2"),
             site("d2", "https://alpp.studio/", "alpp.studio", 15, status: "up", sinceH: 74, recent: recent(15)),
             site("d3", "https://alpp.studio/upsite/", "alpp.studio/upsite", 60, status: "up", sinceH: 290, recent: recent(60)),
@@ -47,6 +50,14 @@ enum DemoData {
             s.monitored = false
             return s
         }
+        // Yurt dışı (Cloudflare) sonuçları: d3 yurt dışına kapalı (Türkiye'den açık), d1 her yerden kapalı
+        for i in sites.indices where sites[i].isMonitored && !sites[i].paused {
+            let down = sites[i].id == "d3" || sites[i].id == "d1"
+            sites[i].abroad = .init(status: down ? "down" : "up", since: ms(Date().addingTimeInterval(down ? -3 * 3600 : -40 * 3600)),
+                                    code: sites[i].id == "d3" ? 403 : (down ? 503 : 200), error: down ? "http" : nil,
+                                    at: ms(lastTick))
+        }
+        if let i = sites.firstIndex(where: { $0.id == "d5" }) { sites[i].muted = true }
         return (packages, sites, lastTick)
     }
 
