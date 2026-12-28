@@ -3,7 +3,7 @@
 import { anchorFor, normalizeInterval, toMin } from "./schedule.ts";
 import {
   adminLog, adminState, createPackage, deletePackageStatements, getDevice, isAdmin, jobsFor, leaveStatements, limits,
-  ipStats, memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, probeState, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
+  ipStats, memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, probeJson, probeState, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
 } from "./data.ts";
 import { pushConfig, runAbroad, runJobs, type RunOptions } from "./monitor.ts";
 import { handleAgent } from "./agent.ts";
@@ -120,7 +120,8 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
 
   if (path === "/" || path === "/v1/health") {
     const last = await env.DB.prepare("SELECT value FROM meta WHERE key = 'last_cron'").first<{ value: string }>();
-    return json({ ok: true, service: "upsite", lastCronAt: last ? Number(last.value) : null });
+    const probe = probeJson(await probeState(env), now);
+    return json({ ok: true, service: "upsite", lastCronAt: last ? Number(last.value) : null, probe: { mode: probe.mode, online: probe.online, seenAt: probe.seenAt } });
   }
 
   if (path === "/v1/register" && method === "POST") {
