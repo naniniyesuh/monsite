@@ -464,6 +464,12 @@ enum L {
         "report.col.error": "Hata",
         "report.pdfSubtitle": "%d alan adı · %@ · UpSite",
         "report.pdfFooter": "UpSite sertifika ve PQ raporu · sayfa %d",
+        "vantage.section": "Kontrol noktaları",
+        "vantage.notifies": "Bildirimler bu sonuca göre gider",
+        "vantage.footerBoth": "Siteler iki yerden kontrol edilir. Bildirimler Türkiye sonucuna göre gider; yurt dışı sonucu site ayrıntısında bilgi olarak görünür. İkisi birden kapatılamaz.",
+        "vantage.footerTurkey": "Siteler yalnızca Türkiye'den kontrol edilir; bildirimler bu sonuca göre gider.",
+        "vantage.footerGlobal": "Siteler yalnızca yurt dışından (Cloudflare) kontrol edilir; bildirimler bu sonuca göre gider. Yurt dışı erişime kapalı siteler erişilemez görünür.",
+        "error.noVantage": "En az bir kontrol noktası açık olmalı.",
     ]
 
     // MARK: English
@@ -896,5 +902,11 @@ enum L {
         "report.col.error": "Error",
         "report.pdfSubtitle": "%d domains · %@ · UpSite",
         "report.pdfFooter": "UpSite certificate and PQ report · page %d",
+        "vantage.section": "Checkpoints",
+        "vantage.notifies": "Notifications follow this result",
+        "vantage.footerBoth": "Sites are checked from two places. Notifications follow the Turkey result; the result from abroad appears in site details for information. You can't turn both off.",
+        "vantage.footerTurkey": "Sites are checked only from Turkey; notifications follow this result.",
+        "vantage.footerGlobal": "Sites are checked only from abroad (Cloudflare); notifications follow this result. Sites closed to foreign access will appear down.",
+        "error.noVantage": "At least one checkpoint must be on.",
     ]
 }

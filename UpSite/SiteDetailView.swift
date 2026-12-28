@@ -61,8 +61,8 @@ struct SiteDetailView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
 
-                if site.isMonitored, store.turkeyProbe {
-                    VantageCard(site: site, offline: store.probeOffline, probeSeen: store.probe?.seen)
+                if site.isMonitored, store.turkeyProbe, let pkg = store.package(site.packageId) {
+                    VantageCard(site: site, pkg: pkg, probe: store.probe, offline: store.probeOffline, probeSeen: store.probe?.seen)
                         .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -292,14 +292,25 @@ struct SiteDetailView: View {
 /// Türkiye kontrol noktası varken: ana durum Türkiye'den, yurt dışından erişim bilgi olarak.
 private struct VantageCard: View {
     let site: Site
+    let pkg: SitePackage
+    let probe: SiteState.Probe?
     let offline: Bool
     let probeSeen: Date?
 
+    private var fromTurkey: Bool { site.checkedFrom == "tr" }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            row(flag: "🇹🇷", title: L.s("vantage.turkey"), value: turkeyText, color: turkeyColor, note: offline ? probeSeen.map { L.s("probe.offlineSince", SiteText.relative($0)) } ?? L.s("probe.offline") : nil)
-            Divider().overlay(Theme.divider)
-            row(flag: "🌍", title: L.s("vantage.abroad"), value: abroadText, color: abroadColor, note: abroadNote)
+            if fromTurkey {
+                row(flag: "🇹🇷", title: Vantage.turkeyName, value: turkeyText, color: turkeyColor,
+                    note: offline ? probeSeen.map { L.s("probe.offlineSince", SiteText.relative($0)) } ?? L.s("probe.offline") : L.s("vantage.notifies"))
+            } else {
+                row(flag: "🌍", title: Vantage.globalName(probe), value: turkeyText, color: turkeyColor, note: L.s("vantage.notifies"))
+            }
+            if fromTurkey, pkg.usesGlobal {
+                Divider().overlay(Theme.divider)
+                row(flag: "🌍", title: Vantage.globalName(probe), value: abroadText, color: abroadColor, note: abroadNote)
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

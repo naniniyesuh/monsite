@@ -272,6 +272,15 @@ final class SiteStore: ObservableObject {
         if let j = packages.firstIndex(where: { $0.id == p.id }) { packages[j] = p }
     }
 
+    /// Paketin kontrol noktalarını değiştirir (ikisi birden kapatılamaz; sunucu durumları sıfırlar).
+    func setVantages(_ pkg: SitePackage, turkey: Bool, global: Bool) async throws {
+        guard turkey || global, let i = packages.firstIndex(where: { $0.id == pkg.id }) else { return }
+        if demo { packages[i].vantageTr = turkey; packages[i].vantageGlobal = global; return }
+        let p = try await api.updatePackage(pkg.id, ["vantageTr": turkey, "vantageGlobal": global])
+        if let j = packages.firstIndex(where: { $0.id == p.id }) { packages[j] = p }
+        await refresh()
+    }
+
     /// Bu telefonda paketin bildirimlerini sessize alır / açar.
     func setPackageMuted(_ pkg: SitePackage, _ on: Bool) async {
         guard let i = packages.firstIndex(where: { $0.id == pkg.id }) else { return }

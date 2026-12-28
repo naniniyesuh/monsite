@@ -75,6 +75,35 @@ struct PackageView: View {
                 }
             }
 
+            if pkg.isMonitoring && store.turkeyProbe {
+                Section {
+                    Toggle(isOn: Binding(get: { pkg.usesTurkey }, set: { on in
+                        Task {
+                            do { try await store.setVantages(pkg, turkey: on, global: pkg.usesGlobal); monitorError = nil } catch { monitorError = error.localizedDescription }
+                        }
+                    })) {
+                        Label { Text(Vantage.turkeyName) } icon: { Text("🇹🇷") }
+                    }
+                    .disabled(pkg.usesTurkey && !pkg.usesGlobal)
+                    .tint(Theme.barUp)
+                    .themedRow()
+                    Toggle(isOn: Binding(get: { pkg.usesGlobal }, set: { on in
+                        Task {
+                            do { try await store.setVantages(pkg, turkey: pkg.usesTurkey, global: on); monitorError = nil } catch { monitorError = error.localizedDescription }
+                        }
+                    })) {
+                        Label { Text(Vantage.globalName(store.probe)) } icon: { Text("🌍") }
+                    }
+                    .disabled(pkg.usesGlobal && !pkg.usesTurkey)
+                    .tint(Theme.barUp)
+                    .themedRow()
+                } header: {
+                    SectionLabel(text: L.s("vantage.section"))
+                } footer: {
+                    Text(pkg.usesTurkey ? (pkg.usesGlobal ? L.s("vantage.footerBoth") : L.s("vantage.footerTurkey")) : L.s("vantage.footerGlobal"))
+                }
+            }
+
             Section {
                 if pkg.isMonitoring {
                     Toggle(isOn: Binding(get: { pkg.inMaintenance }, set: { on in

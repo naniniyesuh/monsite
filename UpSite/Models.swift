@@ -34,6 +34,8 @@ struct Site: Identifiable, Codable, Hashable {
     var abroad: Abroad? = nil
     /// "Şimdi kontrol et" Türkiye kontrol noktasına iletildi, sonuç birkaç saniye içinde gelir (2.3.1)
     var checkPending: Bool? = nil
+    /// Ana durumun ölçüldüğü yer: "tr" ya da "global" (2.3.1)
+    var checkedFrom: String? = nil
 
     struct Abroad: Codable, Hashable {
         var status: String
@@ -107,6 +109,9 @@ struct SiteState: Codable {
         var online: Bool?
         var seenAt: Double?
         var netFailAt: Double?
+        /// Yurt dışı (Cloudflare) kontrollerinin yapıldığı veri merkezi (ör. FRA) ve ülke kodu (ör. DE)
+        var globalColo: String? = nil
+        var globalCountry: String? = nil
         var isTurkey: Bool { mode == "tr" }
         var seen: Date? { seenAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
     }
@@ -130,11 +135,16 @@ struct SitePackage: Identifiable, Codable, Hashable {
     var quietUntil: Double? = nil
     /// Bu telefonda paket sessize alındı (2.3.1)
     var muted: Bool? = nil
+    /// Kontrol noktaları (2.3.1): Türkiye ve yurt dışı; ikisi birden kapatılamaz
+    var vantageTr: Bool? = nil
+    var vantageGlobal: Bool? = nil
     var createdAt: Double
 
     var isMonitoring: Bool { monitoring ?? true }
     var inMaintenance: Bool { maintenance ?? false }
     var isMuted: Bool { muted ?? false }
+    var usesTurkey: Bool { vantageTr ?? true }
+    var usesGlobal: Bool { vantageGlobal ?? true }
     var maintenanceStart: Date? { maintenanceSince.map { Date(timeIntervalSince1970: $0 / 1000) } }
     var quietEnd: Date? { quietUntil.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
@@ -308,4 +318,40 @@ enum Appearance: String, CaseIterable, Identifiable {
 enum AppLanguage: String, CaseIterable, Identifiable {
     case system, tr, en
     var id: String { rawValue }
+}
+
+
+/// Kontrol noktalarının görünen adları.
+enum Vantage {
+    /// Cloudflare veri merkezi kodu → şehir (sık görülenler; bilinmeyenlerde yalnızca ülke gösterilir)
+    static let cities: [String: String] = [
+        "FRA": "Frankfurt", "AMS": "Amsterdam", "LHR": "London", "CDG": "Paris", "MAD": "Madrid", "MXP": "Milano",
+        "VIE": "Wien", "WAW": "Warszawa", "ARN": "Stockholm", "CPH": "København", "HEL": "Helsinki", "DUS": "Düsseldorf",
+        "MUC": "München", "HAM": "Hamburg", "ZRH": "Zürich", "BRU": "Bruxelles", "DUB": "Dublin", "PRG": "Praha",
+        "BUD": "Budapest", "OTP": "București", "SOF": "Sofia", "ATH": "Athína", "IST": "İstanbul", "ESB": "Ankara",
+        "ADB": "İzmir", "TLV": "Tel Aviv", "DXB": "Dubai", "BAH": "Manama", "IAD": "Ashburn", "EWR": "Newark",
+        "ORD": "Chicago", "DFW": "Dallas", "ATL": "Atlanta", "MIA": "Miami", "SJC": "San Jose", "LAX": "Los Angeles",
+        "SEA": "Seattle", "DEN": "Denver", "YYZ": "Toronto", "GRU": "São Paulo", "SIN": "Singapore", "HKG": "Hong Kong",
+        "NRT": "Tokyo", "KIX": "Osaka", "ICN": "Seoul", "SYD": "Sydney", "BOM": "Mumbai", "JNB": "Johannesburg",
+    ]
+
+    static func country(_ code: String?) -> String? {
+        guard let code, code.count == 2 else { return nil }
+        return L.locale.localizedString(forRegionCode: code)
+    }
+
+    /// "Türkiye"
+    static var turkeyName: String { country("TR") ?? "Türkiye" }
+
+    /// "Almanya (Frankfurt)"; bilinmiyorsa "Yurt dışı"
+    static func globalName(_ probe: SiteState.Probe?) -> String {
+        let country = country(probe?.globalCountry)
+        let city = probe?.globalColo.flatMap { cities[$0] }
+        switch (country, city) {
+        case let (c?, t?): return "\(c) (\(t))"
+        case let (c?, nil): return c
+        case let (nil, t?): return t
+        default: return L.s("vantage.abroad")
+        }
+    }
 }

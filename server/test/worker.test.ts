@@ -120,6 +120,9 @@ async function harness(): Promise<Harness> {
       const st = h.apnsByHost?.[u.hostname] ?? h.apnsStatus;
       return new Response(st.reason ? JSON.stringify({ reason: st.reason }) : null, { status: st.code });
     }
+    if (u.hostname === "www.cloudflare.com" && u.pathname === "/cdn-cgi/trace") {
+      return new Response("fl=1\nh=www.cloudflare.com\nip=104.0.0.1\ncolo=FRA\nloc=DE\n");
+    }
     if (u.hostname === "cloudflare-dns.com") {
       const name = u.searchParams.get("name") as string;
       const list = h.dns.get(name);
@@ -919,4 +922,47 @@ test("adres düzeltme: site yeni eklenmiş gibi sıfırlanır", async () => {
   await call(h, "PATCH", `/v1/sites/${other.id}`, { name: "API" });
   const r2 = (await call(h, "PATCH", `/v1/sites/${other.id}`, { url: "api2.example.com" })).json;
   assert.equal(r2.name, "API");
+});
+
+test("kontrol noktaları: paket ayarıyla Türkiye ya da yurt dışı kapatılır, ikisi birden kapatılamaz", async () => {
+  const h = await harness();
+  h.env.AGENT_TOKEN_SHA256 = await sha256Hex(AGENT);
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), lang: "tr" });
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "P" })).json;
+  assert.equal(pkg.vantageTr, true);
+  assert.equal(pkg.vantageGlobal, true);
+  const a = (await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "a.example.com", intervalMin: 5 })).json;
+  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:07:30Z");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: true, code: 200 }] }, "2026-11-19T11:07:35Z");
+  await tick(h, "2026-11-19T11:10:00Z");
+  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:10:10Z"))).json;
+  assert.equal(st.probe.globalColo, "FRA");
+  assert.equal(st.probe.globalCountry, "DE");
+  assert.equal(st.sites[0].checkedFrom, "tr");
+  assert.equal(st.sites[0].abroad.status, "up");
+
+  assert.equal((await call(h, "PATCH", `/v1/packages/${pkg.id}`, { vantageTr: false, vantageGlobal: false })).status, 400);
+
+  // Yurt dışı kapalı: Cloudflare bu paketi hiç kontrol etmez, yurt dışı bilgisi kalkar
+  const g = (await call(h, "PATCH", `/v1/packages/${pkg.id}`, { vantageGlobal: false }, T("2026-11-19T11:11:00Z"))).json;
+  assert.equal(g.vantageGlobal, false);
+  h.probes = [];
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(h.probes.length, 0);
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:15:10Z"))).json;
+  assert.equal(st.sites[0].abroad, null);
+  assert.equal(st.sites[0].checkedFrom, "tr");
+
+  // Türkiye kapalı, yurt dışı açık: ana durum ve bildirimler Cloudflare'den; ajan bu siteyi almaz
+  const c = (await call(h, "PATCH", `/v1/packages/${pkg.id}`, { vantageTr: false, vantageGlobal: true }, T("2026-11-19T11:16:00Z"))).json;
+  assert.equal(c.vantageTr, false);
+  assert.equal((await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:16:30Z")).json.jobs.length, 0);
+  h.siteStatus.set("a.example.com", 503);
+  await tick(h, "2026-11-19T11:17:00Z");
+  assert.equal(h.pushes.length, 1, "durum sıfırlandı, Cloudflare kesintisi bildirildi");
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:17:10Z"))).json;
+  assert.equal(st.sites[0].checkedFrom, "global");
+  assert.equal(st.sites[0].status, "down");
+  assert.equal(st.sites[0].abroad, null);
 });

@@ -43,7 +43,11 @@ test("ajan uçtan uca: Türkiye'ye geçiş, kesinti, internet sorunu", async (t)
   });
   await new Promise<void>((r) => server.listen(18787, "127.0.0.1", r));
   t.after(() => server.close());
-  await new Promise((r) => setTimeout(r, 500));
+  // Test siteleri hazır olana kadar bekle
+  for (let i = 0; i < 50; i++) {
+    try { if ((await fetch("http://127.0.0.1:18081/ok")).status === 200) break; } catch { /* henüz değil */ }
+    await new Promise((r) => setTimeout(r, 200));
+  }
   const api = "http://127.0.0.1:18787";
   const call = async (method: string, path: string, body?: unknown) => {
     const r = await fetch(api + path, { method, headers: { "content-type": "application/json", ...AUTH }, body: body === undefined ? undefined : JSON.stringify(body) });

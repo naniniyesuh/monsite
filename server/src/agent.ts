@@ -121,7 +121,7 @@ async function touchSeen(env: Env, nowMs: number, version: string | null, opts: 
   if (m.get("agent_active") !== "1") {
     st.push(metaSet(env, "agent_active", "1"));
     st.push(env.DB.prepare(
-      "UPDATE sites SET cf_status = status, cf_since = status_since, cf_code = last_code, cf_error = last_error, status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0",
+      "UPDATE sites SET cf_status = status, cf_since = status_since, cf_code = last_code, cf_error = last_error, status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0 WHERE package_id IN (SELECT id FROM packages WHERE vantage_tr = 1)",
     ));
   }
   const wasDown = m.get("agent_alert") === "down";
@@ -168,7 +168,8 @@ export async function handleAgent(env: Env, req: Request, path: string, nowMs: n
 
   if (path === "/v1/agent/jobs" && req.method === "GET") {
     await touchSeen(env, nowMs, version, opts);
-    const all = await jobsFor(env);
+    // Yalnızca Türkiye kontrol noktası açık paketlerin siteleri
+    const all = (await jobsFor(env)).filter((j) => (j.pkg.vantage_tr ?? 1) === 1);
     const { due, scheduled } = dueForTr(all, nowMs);
     const busy = due.length > 0 || all.some((j) => j.site.status !== "up" || (j.site.tr_force ?? 0) === 1);
     const ids = due.map((j) => j.site.id);
@@ -204,7 +205,7 @@ export async function handleAgent(env: Env, req: Request, path: string, nowMs: n
       return json({ accepted: 0, discarded: list.length });
     }
     await touchSeen(env, nowMs, version, opts);
-    const jobs = await jobsFor(env, ids);
+    const jobs = (await jobsFor(env, ids)).filter((j) => (j.pkg.vantage_tr ?? 1) === 1);
     // Yalnızca sahiplenilmiş (bu ajana verilmiş) işlerin sonucu kabul edilir.
     const byId = new Map(list.map((r) => [r.id, r]));
     const valid = jobs.filter((j) => (j.site.tr_claim ?? 0) > 0 && byId.has(j.site.id));

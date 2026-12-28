@@ -28,7 +28,7 @@ enum DemoData {
     }
 
     /// Türkiye kontrol noktası bağlı ve çevrimiçi
-    static var probe: SiteState.Probe { .init(mode: "tr", online: true, seenAt: ms(Date().addingTimeInterval(-8)), netFailAt: nil) }
+    static var probe: SiteState.Probe { .init(mode: "tr", online: true, seenAt: ms(Date().addingTimeInterval(-8)), netFailAt: nil, globalColo: "FRA", globalCountry: "DE") }
 
     static func state() -> ([SitePackage], [Site], Date?) {
         let created = Date().addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000
@@ -58,6 +58,7 @@ enum DemoData {
                                     at: ms(lastTick))
         }
         if let i = sites.firstIndex(where: { $0.id == "d5" }) { sites[i].muted = true }
+        for i in sites.indices where sites[i].isMonitored { sites[i].checkedFrom = "tr" }
         return (packages, sites, lastTick)
     }
 

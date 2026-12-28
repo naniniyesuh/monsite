@@ -189,6 +189,9 @@ export interface ProbeState {
   /** Ajanın kendi internet bağlantısı en son ne zaman sorunluydu */
   netFailAt: number | null;
   alert: string | null;
+  /** Cloudflare kontrollerinin yapıldığı veri merkezi (IATA kodu, ör. FRA) ve ülke (ör. DE) */
+  globalColo: string | null;
+  globalCountry: string | null;
 }
 
 export async function metaGet(env: Env, keys: string[]): Promise<Map<string, string>> {
@@ -206,15 +209,27 @@ export function agentConfigured(env: Env): boolean {
 }
 
 export async function probeState(env: Env): Promise<ProbeState> {
-  const m = await metaGet(env, ["agent_active", "agent_seen", "agent_net_fail", "agent_alert"]);
+  const m = await metaGet(env, ["agent_active", "agent_seen", "agent_net_fail", "agent_alert", "cf_colo", "cf_loc"]);
   const configured = agentConfigured(env);
   return {
+    globalColo: m.get("cf_colo") ?? null,
+    globalCountry: m.get("cf_loc") ?? null,
     configured,
     active: configured && m.get("agent_active") === "1",
     seenAt: m.has("agent_seen") ? Number(m.get("agent_seen")) : null,
     netFailAt: m.has("agent_net_fail") ? Number(m.get("agent_net_fail")) : null,
     alert: m.get("agent_alert") ?? null,
   };
+}
+
+/** Bu paketin ana durumu Türkiye'den mi belirleniyor (ajan bağlı ve paketin Türkiye kontrol noktası açık) */
+export function trPrimary(probe: ProbeState, pkg: PackageRow): boolean {
+  return probe.active && (pkg.vantage_tr ?? 1) === 1;
+}
+
+/** Bu pakette yurt dışı sonucu yalnızca bilgi olarak mı gösteriliyor (ana durum Türkiye'den, yurt dışı da açık) */
+export function abroadInfo(probe: ProbeState, pkg: PackageRow): boolean {
+  return trPrimary(probe, pkg) && (pkg.vantage_global ?? 1) === 1;
 }
 
 export function probeJson(p: ProbeState, nowMs: number) {
@@ -224,6 +239,9 @@ export function probeJson(p: ProbeState, nowMs: number) {
     online: p.active ? p.seenAt !== null && nowMs - p.seenAt < PROBE_OFFLINE_MS : null,
     seenAt: p.seenAt,
     netFailAt: p.netFailAt,
+    // Yurt dışı (Cloudflare) kontrollerinin yapıldığı yer
+    globalColo: p.globalColo,
+    globalCountry: p.globalCountry,
   };
 }
 
@@ -246,7 +264,7 @@ export async function ipStats(env: Env, siteId: string, nowMs: number, days: num
   return r.results.map((x) => ({ ip: x.ip, hits: Number(x.hits) }));
 }
 
-export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], prefs?: Prefs, monitored = true, trMode = false) {
+export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], prefs?: Prefs, monitored = true, trMode = false, fromTr = trMode) {
   return {
     id: s.id,
     packageId: s.package_id,
@@ -282,7 +300,9 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
       at: s.cf_at ?? null,
     } : null,
     // "Şimdi kontrol et" Türkiye kontrol noktasına iletildi, sonuç birkaç saniye içinde gelir
-    checkPending: trMode && (s.tr_force ?? 0) === 1,
+    checkPending: fromTr && (s.tr_force ?? 0) === 1,
+    // Ana durumun ölçüldüğü yer: "tr" (Türkiye kontrol noktası) ya da "global" (Cloudflare)
+    checkedFrom: fromTr ? "tr" : "global",
     createdAt: s.created_at,
   };
 }
@@ -293,9 +313,9 @@ export async function siteState(env: Env, deviceId: string, site: SiteRow, nowMs
   const recent = runs.filter((r) => site.id in r.data).map((r) => [r.at, r.data[site.id]] as [number, number]);
   const p = await env.DB.prepare("SELECT notify_down AS nd, notify_up AS nu, muted AS mu FROM site_prefs WHERE site_id = ? AND device_id = ?")
     .bind(site.id, deviceId).first<Prefs>();
-  const pkg = await env.DB.prepare("SELECT monitoring FROM packages WHERE id = ?").bind(site.package_id).first<{ monitoring: number }>();
+  const pkg = await env.DB.prepare("SELECT * FROM packages WHERE id = ?").bind(site.package_id).first<PackageRow>();
   const probe = await probeState(env);
-  return siteJson(site, nowMs, recent, p ?? undefined, (pkg?.monitoring ?? 1) !== 0, probe.active);
+  return siteJson(site, nowMs, recent, p ?? undefined, (pkg?.monitoring ?? 1) !== 0, pkg ? abroadInfo(probe, pkg) : false, pkg ? trPrimary(probe, pkg) : false);
 }
 
 /** Cihazın üye olduğu paketler ve siteleri, son sonuçlarıyla. */
@@ -326,7 +346,12 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
     }
   }
   const monitoredPkg = new Set(pkgs.filter((p) => p.monitoring !== 0).map((p) => p.id));
-  const json = sites.map((s) => siteJson(s, nowMs, bySite.get(s.id) ?? [], prefBy.get(s.id), monitoredPkg.has(s.package_id), probe.active));
+  const pkgBy = new Map(pkgs.map((p) => [p.id, p]));
+  const json = sites.map((s) => {
+    const pk = pkgBy.get(s.package_id);
+    return siteJson(s, nowMs, bySite.get(s.id) ?? [], prefBy.get(s.id), monitoredPkg.has(s.package_id),
+      pk ? abroadInfo(probe, pk) : false, pk ? trPrimary(probe, pk) : false);
+  });
 
   const lastCron = await env.DB.prepare("SELECT value FROM meta WHERE key = 'last_cron'").first<{ value: string }>();
   const push = await env.DB.prepare("SELECT push_at, push_result FROM devices WHERE id = ?")
@@ -359,6 +384,9 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
       quietUntil: p.maintenance !== 1 && (p.quiet_until ?? 0) > nowMs ? p.quiet_until : null,
       // Bu telefonda paket sessize alındı
       muted: pkgMuted.has(p.id),
+      // Kontrol noktaları (paket ayarı)
+      vantageTr: (p.vantage_tr ?? 1) === 1,
+      vantageGlobal: (p.vantage_global ?? 1) === 1,
       createdAt: p.created_at,
     })),
     // 2.0.x sürümleri için düz liste; 2.1 siteleri packageId ile gruplar.

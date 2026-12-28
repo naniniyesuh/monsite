@@ -3,7 +3,7 @@
 import { anchorFor, normalizeInterval, toMin } from "./schedule.ts";
 import {
   adminLog, adminState, createPackage, deletePackageStatements, getDevice, isAdmin, jobsFor, leaveStatements, limits,
-  ipStats, memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, probeJson, probeState, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
+  abroadInfo, ipStats, memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, probeJson, probeState, trPrimary, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
 } from "./data.ts";
 import { pushConfig, runAbroad, runJobs, type RunOptions } from "./monitor.ts";
 import { handleAgent } from "./agent.ts";
@@ -280,6 +280,23 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
           .bind(next.maintenance, next.maintenance_since, next.maintenance_by, next.quiet_until, pkg.id));
         st.push(adminLog(env, now, b.maintenance ? "maintenance-on" : "maintenance-off", pkg.id, pkg.name));
       }
+      // Kontrol noktaları: ikisi birden kapatılamaz. Ana durumun kaynağı değişirse durumlar sıfırlanır
+      // (yanlış "erişilemiyor"/"düzeldi" bildirimi gitmesin), yurt dışı kapatılırsa yurt dışı sonuçları silinir.
+      const vtr = typeof b.vantageTr === "boolean" ? (b.vantageTr ? 1 : 0) : (pkg.vantage_tr ?? 1);
+      const vgl = typeof b.vantageGlobal === "boolean" ? (b.vantageGlobal ? 1 : 0) : (pkg.vantage_global ?? 1);
+      if (vtr !== (pkg.vantage_tr ?? 1) || vgl !== (pkg.vantage_global ?? 1)) {
+        if (vtr === 0 && vgl === 0) return error(400, "no-vantage");
+        next.vantage_tr = vtr;
+        next.vantage_global = vgl;
+        st.push(env.DB.prepare("UPDATE packages SET vantage_tr = ?, vantage_global = ? WHERE id = ?").bind(vtr, vgl, pkg.id));
+        if (vtr !== (pkg.vantage_tr ?? 1)) {
+          st.push(env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0, anchor_min = ? WHERE package_id = ?")
+            .bind(toMin(now) + 1, pkg.id));
+        }
+        if (vgl === 0) {
+          st.push(env.DB.prepare("UPDATE sites SET cf_status = 'unknown', cf_since = NULL, cf_code = NULL, cf_error = NULL, cf_at = NULL WHERE package_id = ?").bind(pkg.id));
+        }
+      }
       let muted: boolean | undefined;
       if (typeof b.muted === "boolean") {
         // Sessize alma telefona özeldir.
@@ -491,10 +508,11 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       if (!pkg.monitoring) return error(409, "monitoring-off");
       const jobs = await jobsFor(env, [site.id]);
       const job = jobs[0] ?? { site, pkg, members: await memberCount(env, pkg.id) };
-      if ((await probeState(env)).active) {
-        // Ana durum Türkiye'den: ajana "hemen kontrol et" iletilir (≤10 sn); yurt dışı kontrolü burada yapılır.
+      const probe = await probeState(env);
+      if (trPrimary(probe, pkg)) {
+        // Ana durum Türkiye'den: ajana "hemen kontrol et" iletilir (≤30 sn); yurt dışı kontrolü (açıksa) burada yapılır.
         await env.DB.prepare("UPDATE sites SET tr_force = 1 WHERE id = ?").bind(site.id).run();
-        await runAbroad(env, [job], { ...opts, nowMs: now });
+        if (abroadInfo(probe, pkg)) await runAbroad(env, [job], { ...opts, nowMs: now });
       } else {
         await runJobs(env, [job], toMin(now), opts);
       }
@@ -527,6 +545,8 @@ function packageJson(p: PackageRow, deviceId: string, members: number, nowMs = 0
     maintenance: p.maintenance === 1,
     maintenanceSince: p.maintenance === 1 ? (p.maintenance_since ?? null) : null,
     quietUntil: p.maintenance !== 1 && (p.quiet_until ?? 0) > nowMs ? p.quiet_until : null,
+    vantageTr: (p.vantage_tr ?? 1) === 1,
+    vantageGlobal: (p.vantage_global ?? 1) === 1,
     createdAt: p.created_at,
   };
 }
@@ -535,6 +555,10 @@ function packageJson(p: PackageRow, deviceId: string, members: number, nowMs = 0
 async function firstCheck(env: Env, site: SiteRow, pkg: PackageRow, now: number, opts: RunOptions): Promise<void> {
   const members = await memberCount(env, pkg.id);
   const job = { site, pkg, members };
-  if ((await probeState(env)).active) await runAbroad(env, [job], { ...opts, nowMs: now });
-  else await runJobs(env, [job], toMin(now), opts);
+  const probe = await probeState(env);
+  if (trPrimary(probe, pkg)) {
+    if (abroadInfo(probe, pkg)) await runAbroad(env, [job], { ...opts, nowMs: now });
+  } else {
+    await runJobs(env, [job], toMin(now), opts);
+  }
 }

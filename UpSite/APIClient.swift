@@ -74,6 +74,7 @@ enum APIError: LocalizedError {
             case "not-owner": return L.s("error.notOwner")
             case "monitor-limit": return L.s("error.monitorLimit")
             case "monitoring-off": return L.s("error.monitoringOff")
+            case "no-vantage": return L.s("error.noVantage")
             default: return L.s("error.server", status)
             }
         }

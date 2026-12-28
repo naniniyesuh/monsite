@@ -86,6 +86,9 @@ export interface PackageRow {
   maintenance_by?: string | null;
   /** Bakım kapatıldıktan sonra bu ana kadar (ms) bildirim gitmez */
   quiet_until?: number | null;
+  /** Kontrol noktaları: Türkiye (ajan) ve yurt dışı (Cloudflare); varsayılan ikisi de açık */
+  vantage_tr?: number;
+  vantage_global?: number;
   created_at: number;
 }
 

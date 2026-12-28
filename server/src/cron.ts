@@ -1,7 +1,7 @@
 // Her dakika çalışan zamanlanmış görev.
 
 import { isDue, tickOf } from "./schedule.ts";
-import { jobsFor, probeState, RETENTION_DAYS } from "./data.ts";
+import { abroadInfo, jobsFor, metaSet, probeState, RETENTION_DAYS, trPrimary } from "./data.ts";
 import { makeBatches, OUTAGE_RECHECK_S, runAbroad, runJobs, type RunOptions } from "./monitor.ts";
 import { checkProbeHealth } from "./agent.ts";
 import type { CheckJob, Ctx, Env } from "./types.ts";
@@ -34,35 +34,54 @@ export async function scheduled(env: Env, ctx: Ctx, scheduledMs: number, opts: R
   }
 
   const probe = await probeState(env);
-  if (probe.active) {
-    // Türkiye kontrol noktası var: ana durumu ajan belirler. Burada yalnızca yurt dışı (Cloudflare) kontrolü
-    // planlı sıklıkta yapılır; bildirim üretmez. Ajan uzun süredir sessizse yöneticiler uyarılır.
-    await checkProbeHealth(env, scheduledMs, opts);
-    const abroad = (await jobsFor(env)).filter((j) => isDue(j.site.interval_min, j.site.anchor_min, tick) || (j.site.cf_at ?? null) === null);
-    const batches = abroad.length ? await dispatch(env, ctx, abroad, tick, scheduledMs, opts, "abroad") : 0;
-    return { due: abroad.length, batches };
-  }
+  if (probe.active) await checkProbeHealth(env, scheduledMs, opts);
+  // Yurt dışı kontrollerinin yapıldığı Cloudflare veri merkezi (10 dakikada bir, uygulamada ülke adıyla gösterilir)
+  if (tick % 10 === 0 || !probe.globalColo) await recordColo(env, opts);
 
+  const all = await jobsFor(env);
+  // Ana durumu Türkiye'den belirlenen paketler: burada yalnızca yurt dışı (Cloudflare) kontrolü, planlı
+  // sıklıkta ve yalnızca paketin yurt dışı kontrol noktası açıksa; bildirim üretmez.
+  const abroad = all.filter((j) => abroadInfo(probe, j.pkg)
+    && (isDue(j.site.interval_min, j.site.anchor_min, tick) || (j.site.cf_at ?? null) === null));
+  let batches = abroad.length ? await dispatch(env, ctx, abroad, tick, scheduledMs, opts, "abroad") : 0;
+
+  // Ana durumu Cloudflare'den belirlenen paketler (ajan yok ya da paketin Türkiye kontrol noktası kapalı).
   // Sırası gelen siteler ve erişilemeyen siteler: kesinti sürerken sıklık ne olursa olsun her dakika bakılır…
   // (bakım sonrası sıfırlanan siteler de hemen)
-  const jobs = (await jobsFor(env)).filter((j) => j.site.status === "down" || isDue(j.site.interval_min, j.site.anchor_min, tick)
+  const primary = all.filter((j) => !trPrimary(probe, j.pkg));
+  const jobs = primary.filter((j) => j.site.status === "down" || isDue(j.site.interval_min, j.site.anchor_min, tick)
     || (j.site.status === "unknown" && j.site.anchor_min === tick));
-  let batches = jobs.length ? await dispatch(env, ctx, jobs, tick, scheduledMs, opts) : 0;
+  batches += jobs.length ? await dispatch(env, ctx, jobs, tick, scheduledMs, opts) : 0;
 
   // …ve aynı dakikanın 30. saniyesinde bir kez daha (bu turda yeni düşenler dahil). Böylece düzelme en geç
   // 30 sn içinde fark edilir. Bildirim yalnızca durum değiştiğinde gider; ara kontroller bildirim üretmez.
+  const primaryIds = new Set(primary.map((j) => j.site.id));
   const down = (await env.DB.prepare(
     "SELECT s.id FROM sites s JOIN packages p ON p.id = s.package_id WHERE s.status = 'down' AND s.paused = 0 AND p.monitoring = 1",
-  ).all<{ id: string }>()).results;
+  ).all<{ id: string }>()).results.filter((d) => primaryIds.has(d.id));
   if (down.length) {
     const delay = opts.outageRecheckMs ?? OUTAGE_RECHECK_S * 1000;
     const at = scheduledMs + delay;
     const wait = at - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    const again = (await jobsFor(env, down.map((d) => d.id))).filter((j) => j.site.status === "down");
+    const again = (await jobsFor(env, down.map((d) => d.id))).filter((j) => j.site.status === "down" && !trPrimary(probe, j.pkg));
     if (again.length) batches += await dispatch(env, ctx, again, tick, at, { ...opts, nowMs: opts.nowMs === undefined ? undefined : opts.nowMs + delay });
   }
-  return { due: jobs.length, batches };
+  return { due: jobs.length + abroad.length, batches };
+}
+
+/** Cloudflare'in bilgi adresinden bu Worker'ın çıkış yaptığı veri merkezini ve ülkeyi okur. */
+async function recordColo(env: Env, opts: RunOptions): Promise<void> {
+  try {
+    const res = await (opts.fetchFn ?? fetch)("https://www.cloudflare.com/cdn-cgi/trace", { signal: AbortSignal.timeout(5000) });
+    const text = res.ok ? await res.text() : "";
+    const colo = /^colo=([A-Z]{3})$/m.exec(text)?.[1];
+    const loc = /^loc=([A-Z]{2})$/m.exec(text)?.[1];
+    if (!colo) return;
+    const st = [metaSet(env, "cf_colo", colo)];
+    if (loc) st.push(metaSet(env, "cf_loc", loc));
+    await env.DB.batch(st);
+  } catch { /* bilgi amaçlı, yok say */ }
 }
 
 /** İşleri gruplara bölüp çalıştırır; grup sayısını döner. */
