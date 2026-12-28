@@ -37,6 +37,9 @@ MAX_MEMBERS = "20"
 MAX_PACKAGES = "300"
 # Yönetici ekranını görebilecek cihaz kimlikleri (virgülle). Kimlik tek başına yetki vermez; cihazın gizli anahtarı da gerekir.
 ADMIN_DEVICE_IDS = "1b1680c1-f494-4ea4-8b3a-1be7555f3a66"
+# Türkiye kontrol noktası (VPS'teki ajan) anahtarlarının SHA-256 parmak izleri (virgülle). Parmak izi gizli değildir;
+# anahtarın kendisi yalnızca VPS'te (/etc/upsite-agent/token) durur. Boşsa ana durum Cloudflare'den belirlenir.
+AGENT_TOKEN_SHA256 = "52cb79872f5ffd5461f0fedfb6675eb34a71de59a58202e14fc48f02c5818044"
 
 # Gizli değerler (wrangler secret put ile):
 #   APNS_KEY      .p8 dosyasının içeriği
