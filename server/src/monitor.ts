@@ -4,7 +4,7 @@ import { checkWithRetries, resolveIps } from "./check.ts";
 import { pushResultText, sendPushAnyEnv, type PushConfig } from "./apns.ts";
 import { downMessage, inQuietHours, langOf, upMessage } from "./messages.ts";
 import { recipientsFor } from "./data.ts";
-import type { CheckJob, CheckResult, D1Statement, Env, SiteRow } from "./types.ts";
+import type { CheckJob, CheckResult, D1Statement, Env, PackageRow, SiteRow } from "./types.ts";
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -56,6 +56,7 @@ export function pushConfig(env: Env): PushConfig | null {
 
 export interface Transition {
   site: SiteRow;
+  pkg: PackageRow;
   result: CheckResult;
   from: SiteRow["status"];
   to: "up" | "down";
@@ -67,25 +68,75 @@ export function transitionFor(site: SiteRow, result: CheckResult): { to: "up" | 
   return { to, changed: site.status !== to };
 }
 
-/** Geçiş için bu üyeye bildirim gidecek mi? (kesinti: notify_down; düzelme: yalnızca önceki durum "down" ise) */
-export function shouldNotify(t: Transition, r: { nd: number; nu: number }): boolean {
+/**
+ * Geçiş için bu üyeye bildirim gidecek mi? Sessize alınmışsa (site ya da paket, telefona özel) hayır;
+ * kesinti: notify_down; düzelme: yalnızca önceki durum "down" ise.
+ */
+export function shouldNotify(t: Transition, r: { nd: number; nu: number; smu?: number; pmu?: number }): boolean {
+  if (r.smu === 1 || r.pmu === 1) return false;
   if (t.to === "down") return r.nd === 1;
   return t.from === "down" && r.nu === 1;
 }
 
-export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts: RunOptions = {}): Promise<Transition[]> {
-  if (jobs.length === 0) return [];
-  const fetchFn = opts.fetchFn ?? fetch;
-  const nowMs = opts.nowMs ?? Date.now();
+/**
+ * Paket bakımdaysa ya da bakım yeni kapatıldıysa (sessiz süre) bu geçiş hiç kimseye bildirilmez:
+ * bakım sırasındaki kesinti ve düzelmeler yutulur.
+ */
+export function packageSilenced(pkg: PackageRow, nowMs: number): boolean {
+  return pkg.maintenance === 1 || (pkg.quiet_until ?? 0) > nowMs;
+}
 
-  // Kontrol ve DNS çözümlemesi aynı anda yapılır.
-  const results = await Promise.all(jobs.map(async (j): Promise<CheckResult> => {
+/** Siteleri kontrol eder (Cloudflare'den). DNS çözümlemesi isteğe bağlı. */
+export async function checkJobs(jobs: CheckJob[], opts: RunOptions = {}, withDns = true): Promise<CheckResult[]> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  return Promise.all(jobs.map(async (j): Promise<CheckResult> => {
     const [r, ips] = await Promise.all([
       checkRounds(j, fetchFn, opts.retryWaitMs ?? 2000),
-      resolveIps(j.site.url, fetchFn),
+      withDns ? resolveIps(j.site.url, fetchFn) : Promise.resolve(null),
     ]);
     return { ...r, ips };
   }));
+}
+
+/** Cloudflare'den kontrol edip ana durum olarak uygular (Türkiye kontrol noktası yokken). */
+export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts: RunOptions = {}): Promise<Transition[]> {
+  if (jobs.length === 0) return [];
+  const results = await checkJobs(jobs, opts);
+  return applyResults(env, jobs, results, tickMin, opts, "cf");
+}
+
+/** Cloudflare'den kontrol edip yalnızca "yurt dışı" sonucu olarak kaydeder (bildirim yok). */
+export async function runAbroad(env: Env, jobs: CheckJob[], opts: RunOptions = {}): Promise<number> {
+  if (jobs.length === 0) return 0;
+  const results = await checkJobs(jobs, opts, false);
+  await applyAbroad(env, jobs, results, opts.nowMs ?? Date.now());
+  return jobs.length;
+}
+
+export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResult[], nowMs: number): Promise<void> {
+  const st: D1Statement[] = [];
+  jobs.forEach((job, i) => {
+    const r = results[i];
+    const to = r.ok ? "up" : "down";
+    if ((job.site.cf_status ?? "unknown") !== to) {
+      st.push(env.DB.prepare("UPDATE sites SET cf_status = ?, cf_since = ?, cf_code = ?, cf_error = ?, cf_at = ? WHERE id = ?")
+        .bind(to, nowMs, r.code, r.error, nowMs, job.site.id));
+    } else {
+      st.push(env.DB.prepare("UPDATE sites SET cf_code = ?, cf_error = ?, cf_at = ? WHERE id = ?")
+        .bind(r.code, r.error, nowMs, job.site.id));
+    }
+  });
+  if (st.length) await env.DB.batch(st);
+}
+
+/**
+ * Kontrol sonuçlarını ana durum olarak uygular: geçmiş, IP'ler, durum geçişleri, olaylar ve bildirimler.
+ * source "tr": sonuçlar Türkiye kontrol noktasından geldi (ajanın kontrol zamanı ve sahiplenmesi güncellenir).
+ */
+export async function applyResults(env: Env, jobs: CheckJob[], results: CheckResult[], tickMin: number, opts: RunOptions = {}, source: "cf" | "tr" = "cf"): Promise<Transition[]> {
+  if (jobs.length === 0) return [];
+  const fetchFn = opts.fetchFn ?? fetch;
+  const nowMs = opts.nowMs ?? Date.now();
   const day = Math.floor(nowMs / 86_400_000);
 
   const statements: D1Statement[] = [];
@@ -97,6 +148,9 @@ export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts:
     const runData = perPackage.get(job.pkg.id) ?? {};
     runData[job.site.id] = r.ok ? (r.code ?? 200) : (r.code ?? -1);
     perPackage.set(job.pkg.id, runData);
+    if (source === "tr") {
+      statements.push(env.DB.prepare("UPDATE sites SET tr_at = ?, tr_claim = 0 WHERE id = ?").bind(nowMs, job.site.id));
+    }
 
     if (r.ips && r.ips.length) {
       // IP dağılımı: günlük sayaç (ilk IP bağlanılan kabul edilir); son yanıt yalnızca değiştiğinde yazılır.
@@ -121,7 +175,7 @@ export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts:
           "INSERT INTO events (site_id, device_id, at, kind, code, error) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sites WHERE id = ? AND status = ? AND status_since = ?)",
         ).bind(job.site.id, job.site.device_id, nowMs, t.to, r.code, r.error, job.site.id, t.to, nowMs));
       }
-      transitions.push({ site: job.site, result: r, from: job.site.status, to: t.to });
+      transitions.push({ site: job.site, pkg: job.pkg, result: r, from: job.site.status, to: t.to });
     } else if (t.to === "down" && (job.site.last_code !== r.code || job.site.last_error !== r.error)) {
       statements.push(env.DB.prepare("UPDATE sites SET last_code = ?, last_error = ? WHERE id = ?")
         .bind(r.code, r.error, job.site.id));
@@ -144,10 +198,12 @@ export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts:
   transitions = transitions.filter((t) => won.has(t.site.id));
 
   const cfg = pushConfig(env);
-  if (!cfg || transitions.length === 0) return transitions;
+  // Bakımdaki paketlerin geçişleri kaydedilir ama kimseye bildirilmez.
+  const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs));
+  if (!cfg || notifiable.length === 0) return transitions;
 
-  const byId = new Map(transitions.map((t) => [t.site.id, t]));
-  const recipients = (await recipientsFor(env, transitions.map((t) => t.site)))
+  const byId = new Map(notifiable.map((t) => [t.site.id, t]));
+  const recipients = (await recipientsFor(env, notifiable.map((t) => t.site)))
     .filter((r) => r.apns_token && shouldNotify(byId.get(r.site_id) as Transition, r));
   const invalid: string[] = [];
   const pushLog: D1Statement[] = [];

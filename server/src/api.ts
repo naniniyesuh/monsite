@@ -3,9 +3,10 @@
 import { anchorFor, normalizeInterval, toMin } from "./schedule.ts";
 import {
   adminLog, adminState, createPackage, deletePackageStatements, getDevice, isAdmin, jobsFor, leaveStatements, limits,
-  ipStats, memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
+  ipStats, memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, probeState, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
 } from "./data.ts";
-import { pushConfig, runJobs, type RunOptions } from "./monitor.ts";
+import { pushConfig, runAbroad, runJobs, type RunOptions } from "./monitor.ts";
+import { handleAgent } from "./agent.ts";
 import { pushResultText, sendPushAnyEnv } from "./apns.ts";
 import { langOf, testMessage } from "./messages.ts";
 import type { Ctx, DeviceRow, Env, PackageRow, SiteRow } from "./types.ts";
@@ -47,6 +48,29 @@ export function normalizeHost(raw: unknown): string | null {
   if (host.endsWith(".local") || host.endsWith(".internal")) return null;
   return host;
 }
+
+/**
+ * Dosyadan okunan bir satırı izlenecek adrese çevirir. Yalnızca alan adı varsa "https://alanadi/" (sertifika
+ * takibi için); satırda yol varsa ("ornek.gov.tr/portal") tam adres korunur ve verilen şema (http/https) kullanılır.
+ * Port ve kullanıcı bilgisi atılır. Geçersizse null.
+ */
+export function normalizeImport(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const first = raw.trim().split(/[\s,;]+/)[0] ?? "";
+  const host = normalizeHost(first);
+  if (!host) return null;
+  const scheme = /^http:\/\//i.test(first) ? "http" : "https";
+  const rest = first.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^\*\./, "");
+  const at = rest.search(/[/?]/);
+  let tail = at >= 0 ? rest.slice(at).split("#")[0] : "";
+  if (tail === "/" || tail === "?") tail = "";
+  if (!tail) return `https://${host}/`;
+  if (!tail.startsWith("/")) tail = "/" + tail;
+  return normalizeUrl(`${scheme}://${host}${tail}`);
+}
+
+/** SQL dizgesi içine doğrudan yazmak için tek tırnakları çiftler. */
+const sqlText = (v: string) => v.replace(/'/g, "''");
 
 export function defaultName(url: string): string {
   const u = new URL(url);
@@ -113,6 +137,8 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       .bind(id, hash, now, now).run();
     return json({ ok: true }, 201);
   }
+
+  if (path.startsWith("/v1/agent/")) return handleAgent(env, req, path, now, opts);
 
   const device = await authed(env, req);
   if (!device) return error(401, "unauthorized");
@@ -242,10 +268,31 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
         st.push(env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, anchor_min = ? WHERE package_id = ?")
           .bind(toMin(now) + 1, pkg.id));
       }
+      if (typeof b.maintenance === "boolean" && (b.maintenance ? 1 : 0) !== (pkg.maintenance ?? 0)) {
+        // Bakım modu tüm üyeler içindir. Açıkken hiçbir bildirim gitmez; kapatılınca 5 dakika daha sessiz
+        // kalınır, sonra durumlar sıfırlanıp yeniden değerlendirilir (bkz. cron).
+        next.maintenance = b.maintenance ? 1 : 0;
+        next.maintenance_since = b.maintenance ? now : null;
+        next.maintenance_by = b.maintenance ? device.id : null;
+        next.quiet_until = b.maintenance ? null : now + MAINTENANCE_GRACE_MS;
+        st.push(env.DB.prepare("UPDATE packages SET maintenance = ?, maintenance_since = ?, maintenance_by = ?, quiet_until = ? WHERE id = ?")
+          .bind(next.maintenance, next.maintenance_since, next.maintenance_by, next.quiet_until, pkg.id));
+        st.push(adminLog(env, now, b.maintenance ? "maintenance-on" : "maintenance-off", pkg.id, pkg.name));
+      }
+      let muted: boolean | undefined;
+      if (typeof b.muted === "boolean") {
+        // Sessize alma telefona özeldir.
+        muted = b.muted;
+        st.push(env.DB.prepare("INSERT INTO package_prefs (package_id, device_id, muted) VALUES (?, ?, ?) ON CONFLICT(package_id, device_id) DO UPDATE SET muted = excluded.muted")
+          .bind(pkg.id, device.id, bool(b.muted)));
+      }
       st.unshift(env.DB.prepare("UPDATE packages SET name = ?, retries = ?, timeout_s = ?, monitoring = ? WHERE id = ?")
         .bind(next.name, next.retries, next.timeout_s, next.monitoring, pkg.id));
       await env.DB.batch(st);
-      return json(packageJson(next, device.id, await memberCount(env, pkg.id)));
+      if (muted === undefined) {
+        muted = ((await env.DB.prepare("SELECT muted FROM package_prefs WHERE package_id = ? AND device_id = ?").bind(pkg.id, device.id).first<{ muted: number }>())?.muted ?? 0) === 1;
+      }
+      return json({ ...packageJson(next, device.id, await memberCount(env, pkg.id), now), muted });
     }
 
     if (sub === "/key" && method === "POST") {
@@ -267,12 +314,11 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       const seen = new Set<string>();
       for (const line of raw) {
         if (typeof line !== "string" || !line.trim() || line.trim().startsWith("#")) continue;
-        const host = normalizeHost(line);
-        if (!host) { invalid++; continue; }
-        const url = `https://${host}/`;
+        const url = normalizeImport(line);
+        if (!url) { invalid++; continue; }
         if (existing.has(url) || seen.has(url)) { duplicates++; continue; }
         seen.add(url);
-        fresh.push(host);
+        fresh.push(url);
       }
       if (pkg.monitoring && existing.size + fresh.length > lim.monitoredPerPackage) {
         return json({ error: "monitor-limit", limit: lim.monitoredPerPackage, wouldHave: existing.size + fresh.length }, 403);
@@ -280,8 +326,8 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       const room = Math.max(0, lim.sitesPerPackage - existing.size);
       const take = fresh.slice(0, room);
       const anchor = anchorFor(interval, now);
-      // Alan adları yalnızca [a-z0-9.-] içerdiğinden değerler doğrudan yazılabilir; 100 parametre sınırına takılmamak için.
-      const rows = take.map((h) => `('${crypto.randomUUID()}', '${device.id}', '${pkg.id}', 'https://${h}/', '${h}', ${interval}, ${anchor}, 0, 'unknown', ${now})`);
+      // 100 parametre sınırına takılmamak için değerler doğrudan yazılır (adres normalizeUrl'den geçti, tırnaklar kaçırılır).
+      const rows = take.map((u) => `('${crypto.randomUUID()}', '${device.id}', '${pkg.id}', '${sqlText(u)}', '${sqlText(defaultName(u))}', ${interval}, ${anchor}, 0, 'unknown', ${now})`);
       const st = [];
       for (let i = 0; i < rows.length; i += 200) {
         st.push(env.DB.prepare(`INSERT INTO sites (id, device_id, package_id, url, name, interval_min, anchor_min, paused, status, created_at) VALUES ${rows.slice(i, i + 200).join(", ")}`));
@@ -341,11 +387,9 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       st.push(env.DB.prepare("INSERT INTO site_prefs (site_id, device_id, notify_down, notify_up) VALUES (?, ?, ?, ?)").bind(site.id, device.id, nd, nu));
     }
     await env.DB.batch(st);
-    // İlk kontrol hemen (yanıtı bekletmeden).
-    if (pkg.monitoring) {
-      const members = await memberCount(env, pkg.id);
-      ctx.waitUntil(runJobs(env, [{ site, pkg, members }], toMin(now), opts).catch(() => undefined));
-    }
+    // İlk kontrol hemen (yanıtı bekletmeden). Türkiye kontrol noktası varsa ajan yeni siteyi bir sonraki
+    // yoklamasında (≤10 sn) alır; burada yalnızca yurt dışı kontrolü yapılır.
+    if (pkg.monitoring) ctx.waitUntil(firstCheck(env, site, pkg, now, opts).catch(() => undefined));
     return json(await siteState(env, device.id, site, now), 201);
   }
 
@@ -360,7 +404,34 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
     if (!sub && method === "PATCH") {
       const b = await body(req);
       const next = { ...site };
-      if (typeof b.name === "string") next.name = cleanName(b.name, site.url);
+      let urlChanged = false;
+      if ("url" in b) {
+        // Adres düzeltme: site yeni eklenmiş gibi davranır (durum, geçmiş, olaylar ve IP'ler sıfırlanır).
+        const newUrl = normalizeUrl(b.url);
+        if (!newUrl) return error(400, "invalid-url");
+        if (newUrl !== site.url) {
+          const dup = await env.DB.prepare("SELECT 1 AS x FROM sites WHERE package_id = ? AND url = ? AND id != ?").bind(site.package_id, newUrl, site.id).first();
+          if (dup) return error(409, "duplicate");
+          urlChanged = true;
+          if (site.name === defaultName(site.url) && typeof b.name !== "string") next.name = defaultName(newUrl);
+          next.url = newUrl;
+          next.status = "unknown";
+          next.status_since = null;
+          next.last_code = null;
+          next.last_error = null;
+          next.last_ips = null;
+          next.anchor_min = anchorFor(next.interval_min, now);
+          next.tr_at = null;
+          next.tr_claim = 0;
+          next.tr_force = 0;
+          next.cf_status = "unknown";
+          next.cf_since = null;
+          next.cf_code = null;
+          next.cf_error = null;
+          next.cf_at = null;
+        }
+      }
+      if (typeof b.name === "string") next.name = cleanName(b.name, next.url);
       const iv = normalizeInterval(b.intervalMin);
       if (iv !== null && iv !== site.interval_min) {
         next.interval_min = iv;
@@ -376,17 +447,31 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       }
       const st = [env.DB.prepare("UPDATE sites SET name = ?, interval_min = ?, anchor_min = ?, paused = ?, status = ?, status_since = ? WHERE id = ?")
         .bind(next.name, next.interval_min, next.anchor_min, next.paused, next.status, next.status_since, site.id)];
-      // Bildirim tercihleri kişiseldir.
-      if ("notifyDown" in b || "notifyUp" in b) {
-        const cur = await env.DB.prepare("SELECT notify_down AS nd, notify_up AS nu FROM site_prefs WHERE site_id = ? AND device_id = ?")
-          .bind(site.id, device.id).first<{ nd: number; nu: number }>();
+      if (urlChanged) {
+        st.push(
+          env.DB.prepare(`UPDATE sites SET url = ?, last_code = NULL, last_error = NULL, last_ips = NULL, tr_at = NULL, tr_claim = 0, tr_force = 0, tr_tick = 0,
+            cf_status = 'unknown', cf_since = NULL, cf_code = NULL, cf_error = NULL, cf_at = NULL WHERE id = ?`).bind(next.url, site.id),
+          env.DB.prepare("DELETE FROM events WHERE site_id = ?").bind(site.id),
+          env.DB.prepare("DELETE FROM ip_hits WHERE site_id = ?").bind(site.id),
+          env.DB.prepare("UPDATE runs SET data = json_remove(data, ?) WHERE package_id = ?").bind(`$."${site.id}"`, site.package_id),
+        );
+      }
+      // Bildirim tercihleri ve sessize alma kişiseldir.
+      if ("notifyDown" in b || "notifyUp" in b || typeof b.muted === "boolean") {
+        const cur = await env.DB.prepare("SELECT notify_down AS nd, notify_up AS nu, muted AS mu FROM site_prefs WHERE site_id = ? AND device_id = ?")
+          .bind(site.id, device.id).first<{ nd: number; nu: number; mu: number }>();
         const nd = "notifyDown" in b ? bool(b.notifyDown) : (cur?.nd ?? 1);
         const nu = "notifyUp" in b ? bool(b.notifyUp) : (cur?.nu ?? 1);
+        const mu = typeof b.muted === "boolean" ? bool(b.muted) : (cur?.mu ?? 0);
         st.push(env.DB.prepare(
-          "INSERT INTO site_prefs (site_id, device_id, notify_down, notify_up) VALUES (?, ?, ?, ?) ON CONFLICT(site_id, device_id) DO UPDATE SET notify_down = excluded.notify_down, notify_up = excluded.notify_up",
-        ).bind(site.id, device.id, nd, nu));
+          "INSERT INTO site_prefs (site_id, device_id, notify_down, notify_up, muted) VALUES (?, ?, ?, ?, ?) ON CONFLICT(site_id, device_id) DO UPDATE SET notify_down = excluded.notify_down, notify_up = excluded.notify_up, muted = excluded.muted",
+        ).bind(site.id, device.id, nd, nu, mu));
       }
       await env.DB.batch(st);
+      if (urlChanged) {
+        const pkg = await memberPackage(env, device.id, site.package_id) as PackageRow;
+        if (pkg.monitoring && !next.paused) ctx.waitUntil(firstCheck(env, next, pkg, now, opts).catch(() => undefined));
+      }
       return json(await siteState(env, device.id, next, now));
     }
 
@@ -405,7 +490,13 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       if (!pkg.monitoring) return error(409, "monitoring-off");
       const jobs = await jobsFor(env, [site.id]);
       const job = jobs[0] ?? { site, pkg, members: await memberCount(env, pkg.id) };
-      await runJobs(env, [job], toMin(now), opts);
+      if ((await probeState(env)).active) {
+        // Ana durum Türkiye'den: ajana "hemen kontrol et" iletilir (≤10 sn); yurt dışı kontrolü burada yapılır.
+        await env.DB.prepare("UPDATE sites SET tr_force = 1 WHERE id = ?").bind(site.id).run();
+        await runAbroad(env, [job], { ...opts, nowMs: now });
+      } else {
+        await runJobs(env, [job], toMin(now), opts);
+      }
       const fresh = await env.DB.prepare("SELECT * FROM sites WHERE id = ?").bind(site.id).first<SiteRow>();
       return json(fresh ? await siteState(env, device.id, fresh, now) : null);
     }
@@ -425,9 +516,24 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
   return error(404, "not-found");
 }
 
-function packageJson(p: PackageRow, deviceId: string, members: number) {
+/** Bakım kapatıldıktan sonra bildirimlerin sessiz kaldığı süre (ms). */
+export const MAINTENANCE_GRACE_MS = 5 * 60_000;
+
+function packageJson(p: PackageRow, deviceId: string, members: number, nowMs = 0) {
   return {
     id: p.id, name: p.name, key: p.join_key, isOwner: p.owner_id === deviceId, members,
-    retries: p.retries, timeoutS: p.timeout_s, monitoring: p.monitoring !== 0, createdAt: p.created_at,
+    retries: p.retries, timeoutS: p.timeout_s, monitoring: p.monitoring !== 0,
+    maintenance: p.maintenance === 1,
+    maintenanceSince: p.maintenance === 1 ? (p.maintenance_since ?? null) : null,
+    quietUntil: p.maintenance !== 1 && (p.quiet_until ?? 0) > nowMs ? p.quiet_until : null,
+    createdAt: p.created_at,
   };
+}
+
+/** Yeni eklenen ya da adresi değişen sitenin ilk kontrolü. */
+async function firstCheck(env: Env, site: SiteRow, pkg: PackageRow, now: number, opts: RunOptions): Promise<void> {
+  const members = await memberCount(env, pkg.id);
+  const job = { site, pkg, members };
+  if ((await probeState(env)).active) await runAbroad(env, [job], { ...opts, nowMs: now });
+  else await runJobs(env, [job], toMin(now), opts);
 }

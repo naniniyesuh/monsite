@@ -81,3 +81,19 @@ export function testMessage(lang: Lang) {
     ? { title: "UpSite test bildirimi", body: "Bildirimler çalışıyor. Bir siteniz erişilemez olursa böyle haber vereceğiz." }
     : { title: "UpSite test notification", body: "Notifications are working. This is how we'll tell you when a site goes down." };
 }
+
+/** Yöneticilere: Türkiye kontrol noktası çevrimdışı / yeniden çevrimiçi */
+export function probeMessage(online: boolean, netProblem: boolean, lang: Lang) {
+  if (lang === "tr") {
+    return online
+      ? { title: "Türkiye kontrol noktası yeniden çevrimiçi", body: "Kontroller ve bildirimler normale döndü." }
+      : { title: "Türkiye kontrol noktası çevrimdışı", body: netProblem
+          ? "Kontrol noktasının internet bağlantısı yok. Hatalı alarm gitmemesi için bildirimler bekletiliyor."
+          : "Kontrol noktası 3 dakikadır yanıt vermiyor. Hatalı alarm gitmemesi için bildirimler bekletiliyor." };
+  }
+  return online
+    ? { title: "Turkey checkpoint is back online", body: "Checks and notifications are back to normal." }
+    : { title: "Turkey checkpoint is offline", body: netProblem
+        ? "The checkpoint has no internet connection. Notifications are held to avoid false alarms."
+        : "The checkpoint hasn't responded for 3 minutes. Notifications are held to avoid false alarms." };
+}

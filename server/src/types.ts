@@ -44,6 +44,8 @@ export interface Env {
   MAX_PACKAGES?: string;
   /** Yönetici ekranını görebilecek cihaz kimlikleri (virgülle) */
   ADMIN_DEVICE_IDS?: string;
+  /** Türkiye kontrol noktası (ajan) anahtarlarının SHA-256 parmak izleri (virgülle). Boşsa ajan yok. */
+  AGENT_TOKEN_SHA256?: string;
 }
 
 export interface Ctx {
@@ -78,6 +80,12 @@ export interface PackageRow {
   timeout_s: number;
   /** 1: siteler düzenli kontrol edilir; 0: yalnızca liste (sertifika/PQ telefondan) */
   monitoring: number;
+  /** 1: bakım modu (hiçbir üyeye bildirim gitmez) */
+  maintenance?: number;
+  maintenance_since?: number | null;
+  maintenance_by?: string | null;
+  /** Bakım kapatıldıktan sonra bu ana kadar (ms) bildirim gitmez */
+  quiet_until?: number | null;
   created_at: number;
 }
 
@@ -99,6 +107,17 @@ export interface SiteRow {
   last_error: string | null;
   /** Son kontrolde çözülen IP'ler (JSON dizi) */
   last_ips?: string | null;
+  /** Türkiye kontrol noktasının son kontrolü (ms) */
+  tr_at?: number | null;
+  tr_tick?: number;
+  tr_claim?: number;
+  tr_force?: number;
+  /** Yurt dışı (Cloudflare) sonucu */
+  cf_status?: Status;
+  cf_since?: number | null;
+  cf_code?: number | null;
+  cf_error?: string | null;
+  cf_at?: number | null;
   created_at: number;
 }
 
@@ -118,4 +137,6 @@ export interface CheckResult {
   attempts: number;
   /** Alan adının bu kontrolde çözüldüğü IP'ler; ilk IP bağlanılan kabul edilir */
   ips?: string[] | null;
+  /** Yanıt süresi (ms), varsa */
+  ms?: number | null;
 }

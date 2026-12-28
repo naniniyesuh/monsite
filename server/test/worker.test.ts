@@ -4,7 +4,9 @@ import { FakeD1 } from "./fake-d1.ts";
 import { anchorFor, isDue, nextRun, normalizeInterval, tickOf } from "../src/schedule.ts";
 import { formatDuration, inQuietHours, localTime } from "../src/messages.ts";
 import { makeJwt, resetTokenCache } from "../src/apns.ts";
-import { handle, normalizeHost, normalizeUrl } from "../src/api.ts";
+import { handle, normalizeHost, normalizeImport, normalizeUrl } from "../src/api.ts";
+import { dueForTr } from "../src/agent.ts";
+import { sha256Hex } from "../src/data.ts";
 import { handleBatch, scheduled } from "../src/cron.ts";
 import { makeBatches } from "../src/monitor.ts";
 import type { CheckJob, Env } from "../src/types.ts";
@@ -600,14 +602,16 @@ test("paket izleme anahtarı ve dosyadan toplu ekleme", async () => {
   const imp = await call(h, "POST", `/v1/packages/${pkg.id}/sites`, { domains: lines, intervalMin: 15 });
   assert.equal(imp.status, 200);
   assert.deepEqual(imp.json, { added: 5, duplicates: 1, invalid: 1, overLimit: 0 });
-  const again = (await call(h, "POST", `/v1/packages/${pkg.id}/sites`, { domains: ["a.example.com", "f.example.com"] })).json;
+  // Yol içeren satır tam adresiyle eklendi; yalnızca alan adı olan satır ondan ayrı bir site
+  const again = (await call(h, "POST", `/v1/packages/${pkg.id}/sites`, { domains: ["b.example.com", "f.example.com"] })).json;
   assert.deepEqual(again, { added: 1, duplicates: 1, invalid: 0, overLimit: 0 });
 
   const st = (await call(h, "GET", "/v1/state")).json;
   assert.equal(st.packages[0].monitoring, false);
   assert.equal(st.packages[0].sites, 6);
   assert.ok(st.sites.every((s: any) => s.monitored === false));
-  assert.equal(st.sites.find((s: any) => s.url === "https://a.example.com/").name, "a.example.com");
+  assert.equal(st.sites.find((s: any) => s.url === "https://a.example.com/x").name, "a.example.com/x");
+  assert.equal(st.sites.find((s: any) => s.url === "https://c.example.com/").name, "c.example.com");
 
   for (const host of ["a", "b", "c", "d", "e", "f"]) h.siteStatus.set(`${host}.example.com`, 503);
   const r = await tick(h, "2026-11-19T12:00:00Z");
@@ -647,4 +651,272 @@ test("paket izleme anahtarı ve dosyadan toplu ekleme", async () => {
 
   const adm = h.db.db.prepare("SELECT kind, text FROM admin_log WHERE kind = 'imported' ORDER BY id").all() as any[];
   assert.deepEqual(adm.map((a) => a.text), ["Alan adları · 5", "Alan adları · 1", "İzlenen · 2"]);
+});
+
+
+// ---------------------------------------------------------------- 2.3.1
+
+test("dosyadan ekleme: yol içeren satırda tam adres korunur", () => {
+  assert.equal(normalizeImport("ornek.gov.tr"), "https://ornek.gov.tr/");
+  assert.equal(normalizeImport("https://Ornek.gov.tr/"), "https://ornek.gov.tr/");
+  assert.equal(normalizeImport("ornek.gov.tr/portal/giris"), "https://ornek.gov.tr/portal/giris");
+  assert.equal(normalizeImport("http://ornek.gov.tr/a?b=1#x"), "http://ornek.gov.tr/a?b=1");
+  assert.equal(normalizeImport("https://ornek.gov.tr:8443/x, açıklama"), "https://ornek.gov.tr/x");
+  assert.equal(normalizeImport("http://ornek.gov.tr"), "https://ornek.gov.tr/", "yalnızca alan adı: sertifika için https");
+  assert.equal(normalizeImport("ornek.gov.tr/o'neil"), "https://ornek.gov.tr/o'neil");
+  assert.equal(normalizeImport("bücher.de/kitap"), "https://xn--bcher-kva.de/kitap");
+  for (const bad of ["", "# yorum", "localhost/x", "10.0.0.1/a", "olmaz"]) assert.equal(normalizeImport(bad), null, bad);
+});
+
+test("dosyadan ekleme: tırnak içeren yol güvenle yazılır", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "Liste", monitoring: false })).json;
+  const r = (await call(h, "POST", `/v1/packages/${pkg.id}/sites`, { domains: ["a.example.com/o'neil", "a.example.com/x');DROP TABLE sites;--"] })).json;
+  assert.equal(r.added, 2);
+  assert.equal(h.db.count("sites"), 2);
+  const urls = (h.db.db.prepare("SELECT url FROM sites ORDER BY url").all() as { url: string }[]).map((x) => x.url);
+  assert.ok(urls.includes("https://a.example.com/o'neil"));
+});
+
+const AGENT = "f".repeat(64);
+async function agentCall(h: Harness, method: string, path: string, body: unknown, iso: string, token = AGENT) {
+  return call(h, method, path, body, T(iso), { authorization: `Bearer ${token}`, "x-agent-version": "1.0" });
+}
+
+test("Türkiye kontrol noktası: geçiş, sahiplenme, ana durum, yurt dışı bilgisi, internet sorunu", async () => {
+  const h = await harness();
+  h.env.AGENT_TOKEN_SHA256 = await sha256Hex(AGENT);
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), lang: "tr", tz: "Europe/Istanbul" });
+  // Yurt dışına kapalı site: Cloudflare'den 403
+  h.siteStatus.set("geo.example.com", 403);
+  const geo = (await call(h, "POST", "/v1/sites", { url: "geo.example.com", name: "Kurum", intervalMin: 5 })).json;
+  const shop = (await call(h, "POST", "/v1/sites", { url: "shop.example.com", intervalMin: 15 })).json;
+  // Ajan henüz bağlanmadı: eski düzen (Cloudflare ana durum)
+  await tick(h, "2026-11-19T11:10:00Z");
+  assert.equal(h.pushes.length, 1, "ajan yokken Cloudflare kesintisi bildirildi");
+  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:10:30Z"))).json;
+  assert.equal(st.probe.mode, "global");
+  assert.equal(st.sites[0].abroad, null);
+
+  // Yetkisiz ajan
+  assert.equal((await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:11:00Z", "0".repeat(64))).status, 401);
+  assert.equal((await call(h, "GET", "/v1/agent/jobs", undefined, T("2026-11-19T11:11:00Z"), AUTH)).status, 401);
+
+  // İlk bağlantı: ana durum Türkiye'ye geçer, durumlar sıfırlanır, Cloudflare durumu yurt dışına taşınır
+  const j1 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:11:00Z")).json;
+  assert.deepEqual(j1.jobs.map((j: any) => j.url).sort(), ["https://geo.example.com/", "https://shop.example.com/"]);
+  assert.deepEqual(j1.jobs.map((j: any) => [j.retries, j.rounds]), [[2, 2], [2, 2]]);
+  assert.equal((await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:11:05Z")).json.jobs.length, 0, "sahiplenilen iş tekrar verilmez");
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:11:06Z"))).json;
+  assert.equal(st.probe.mode, "tr");
+  assert.equal(st.probe.online, true);
+  const g = st.sites.find((x: any) => x.id === geo.id);
+  assert.equal(g.status, "unknown");
+  assert.equal(g.abroad.status, "down");
+
+  // Türkiye'den ikisi de açık: bilinmiyor → açık, bildirim yok ("düzeldi" yanlış alarmı gitmez)
+  const res = await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [
+    { id: geo.id, ok: true, code: 200, attempts: 1, ips: ["198.51.100.7"], ms: 120 },
+    { id: shop.id, ok: true, code: 200, attempts: 1 },
+    { id: "bogus-id-0000", ok: false },
+  ] }, "2026-11-19T11:11:08Z");
+  assert.deepEqual(res.json, { accepted: 2, changes: 2 });
+  assert.equal(h.pushes.length, 1);
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:11:10Z"))).json;
+  assert.equal(st.sites.find((x: any) => x.id === geo.id).status, "up");
+  assert.deepEqual(st.sites.find((x: any) => x.id === geo.id).ips, ["198.51.100.7"]);
+
+  // Cron artık yalnızca yurt dışı kontrolü yapar: geo yurt dışından kapalı ama bildirim yok, ana durum açık
+  h.probes = [];
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(h.pushes.length, 1);
+  assert.ok(h.probes.length >= 2, "yurt dışı kontrolleri yapıldı");
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:15:10Z"))).json;
+  const g2 = st.sites.find((x: any) => x.id === geo.id);
+  assert.equal(g2.status, "up");
+  assert.equal(g2.abroad.status, "down");
+  assert.equal(g2.abroad.code, 403);
+
+  // Planlı kontrol: 11:15'te ikisi de sırada
+  const j2 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:15:02Z")).json;
+  assert.equal(j2.jobs.length, 2);
+  // Ajanın kendi interneti gitti: sonuçlar uygulanmaz, işler yeniden verilir
+  const bad = await agentCall(h, "POST", "/v1/agent/results", { net: { ok: false }, results: j2.jobs.map((j: any) => ({ id: j.id, ok: false, error: "timeout" })) }, "2026-11-19T11:15:40Z");
+  assert.deepEqual(bad.json, { accepted: 0, discarded: 2 });
+  assert.equal(h.pushes.length, 1, "internet sorunu yanlış alarm üretmez");
+  assert.equal(h.db.count("events"), 1, "yalnızca ajan öncesi Cloudflare olayı");
+  const j3 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:15:45Z")).json;
+  assert.equal(j3.jobs.length, 0, "aynı dakikanın planlı kontrolü bir kez");
+
+  // Türkiye'den gerçek kesinti: bildirim gider; sonra 30 sn'de bir tek denemeyle bakılır
+  const j4 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:20:01Z")).json;
+  assert.deepEqual(j4.jobs.map((j: any) => j.id), [geo.id]);
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: false, code: 502, attempts: 6 }] }, "2026-11-19T11:20:20Z");
+  assert.equal(h.pushes.length, 2);
+  assert.equal(h.pushes[1].body.aps.alert.title, "Kurum erişilemiyor");
+  assert.equal(h.pushes[1].body.aps.alert.body, "HTTP 502 · 14:20 kontrolünde, 6 denemede yanıt alınamadı.");
+  assert.equal((await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:20:40Z")).json.jobs.length, 0, "30 sn dolmadı");
+  const j5 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:20:51Z")).json;
+  assert.deepEqual(j5.jobs.map((j: any) => [j.id, j.retries, j.rounds]), [[geo.id, 0, 1]]);
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: true, code: 200, attempts: 1 }] }, "2026-11-19T11:20:55Z");
+  assert.equal(h.pushes.length, 3);
+  assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir");
+
+  // Şimdi kontrol et: ajana iletilir
+  const chk = (await call(h, "POST", `/v1/sites/${shop.id}/check`, {}, T("2026-11-19T11:22:00Z"))).json;
+  assert.equal(chk.checkPending, true);
+  assert.deepEqual((await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:22:03Z")).json.jobs.map((j: any) => j.id), [shop.id]);
+});
+
+test("Türkiye kontrol noktası çevrimdışı: yöneticilere bir kez haber, geri gelince tekrar", async () => {
+  const h = await harness();
+  h.env.AGENT_TOKEN_SHA256 = await sha256Hex(AGENT);
+  h.env.ADMIN_DEVICE_IDS = DEV;
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), lang: "tr" });
+  await call(h, "POST", "/v1/sites", { url: "shop.example.com", intervalMin: 15 });
+  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:10:00Z");
+  await tick(h, "2026-11-19T11:12:00Z");
+  assert.equal(h.pushes.length, 0);
+  await tick(h, "2026-11-19T11:14:00Z");
+  assert.equal(h.pushes.length, 1);
+  assert.equal(h.pushes[0].body.aps.alert.title, "Türkiye kontrol noktası çevrimdışı");
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(h.pushes.length, 1, "bir kez");
+  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:15:10Z"))).json;
+  assert.equal(st.probe.online, false);
+  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:16:00Z");
+  assert.equal(h.pushes.length, 2);
+  assert.equal(h.pushes[1].body.aps.alert.title, "Türkiye kontrol noktası yeniden çevrimiçi");
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:16:10Z"))).json;
+  assert.equal(st.probe.online, true);
+});
+
+test("dueForTr: planlı, bilinmeyen, kesinti ve sahiplenme", () => {
+  const now = T("2026-11-19T11:15:20Z");
+  const mk = (over: Record<string, unknown>) => ({ site: { id: "s", interval_min: 15, anchor_min: 0, status: "up", tr_at: now - 60_000, tr_tick: 0, tr_claim: 0, tr_force: 0, ...over }, pkg: {}, members: 1 }) as unknown as CheckJob;
+  assert.equal(dueForTr([mk({})], now).due.length, 1, "11:15 planlı");
+  assert.equal(dueForTr([mk({ tr_tick: Math.floor(now / 60_000) })], now).due.length, 0, "bu dakika yapıldı");
+  assert.equal(dueForTr([mk({ interval_min: 60 })], now).due.length, 0);
+  assert.equal(dueForTr([mk({ interval_min: 60, status: "down", tr_at: now - 31_000 })], now).due.length, 1);
+  assert.equal(dueForTr([mk({ interval_min: 60, status: "down", tr_at: now - 10_000 })], now).due.length, 0);
+  assert.equal(dueForTr([mk({ interval_min: 60, status: "unknown", tr_at: null })], now).due.length, 1);
+  assert.equal(dueForTr([mk({ tr_claim: now + 1000 })], now).due.length, 0, "sahiplenilmiş");
+  assert.equal(dueForTr([mk({ interval_min: 60, tr_force: 1 })], now).due.length, 1);
+});
+
+test("bakım modu: bakımdaki kesinti ve düzelme yutulur, sonrası doğru değerlendirilir", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "POST", "/v1/register", { deviceId: DEV2, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "aa".repeat(32), lang: "tr" });
+  await call(h, "PUT", "/v1/device", { apnsToken: "bb".repeat(32), lang: "tr" }, undefined, AUTH2);
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "Kurum" })).json;
+  await call(h, "POST", "/v1/packages/join", { key: pkg.key }, undefined, AUTH2);
+  await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "a.example.com", intervalMin: 5 });
+  await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "b.example.com", intervalMin: 5 });
+
+  // İkinci üye bakımı açar: tüm üyeler için geçerli
+  const on = (await call(h, "PATCH", `/v1/packages/${pkg.id}`, { maintenance: true }, T("2026-11-19T11:08:00Z"), AUTH2)).json;
+  assert.equal(on.maintenance, true);
+  assert.equal(on.maintenanceSince, T("2026-11-19T11:08:00Z"));
+  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:08:10Z"))).json;
+  assert.equal(st.packages[0].maintenance, true);
+
+  h.siteStatus.set("a.example.com", 503);
+  h.siteStatus.set("b.example.com", 503);
+  await tick(h, "2026-11-19T11:10:00Z");
+  assert.equal(h.pushes.length, 0, "bakımda kesinti bildirimi yok");
+  h.siteStatus.set("b.example.com", 200);
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(h.pushes.length, 0, "bakımda düzelme bildirimi yok");
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:15:10Z"))).json;
+  assert.equal(st.sites.find((x: any) => x.url === "https://a.example.com/").status, "down", "durum yine de görünür");
+
+  // Bakım kapatıldı: 5 dakika daha sessiz
+  const off = (await call(h, "PATCH", `/v1/packages/${pkg.id}`, { maintenance: false }, T("2026-11-19T11:16:00Z"))).json;
+  assert.equal(off.maintenance, false);
+  assert.equal(off.quietUntil, T("2026-11-19T11:21:00Z"));
+  h.siteStatus.set("a.example.com", 200);
+  h.siteStatus.set("b.example.com", 503);
+  await tick(h, "2026-11-19T11:20:00Z");
+  assert.equal(h.pushes.length, 0, "sessiz süre içinde bildirim yok");
+
+  // Sessiz süre doldu: durumlar sıfırlanır ve hemen yeniden değerlendirilir. a açık (bildirim yok);
+  // b bakımdan sonra da erişilemiyor: bu gerçek bir kesinti, iki üyeye de bildirilir.
+  await tick(h, "2026-11-19T11:21:00Z");
+  const titles = h.pushes.map((p) => `${p.token.slice(0, 2)}:${p.body.aps.alert.title}`).sort();
+  assert.deepEqual(titles, ["aa:b.example.com erişilemiyor", "bb:b.example.com erişilemiyor"]);
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:21:10Z"))).json;
+  assert.equal(st.packages[0].quietUntil, null);
+  const log = (h.db.db.prepare("SELECT kind FROM admin_log WHERE kind LIKE 'maintenance%' ORDER BY id").all() as any[]).map((x) => x.kind);
+  assert.deepEqual(log, ["maintenance-on", "maintenance-off"]);
+});
+
+test("sessize alma: site ve paket düzeyinde, telefona özel", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "POST", "/v1/register", { deviceId: DEV2, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "aa".repeat(32), lang: "tr" });
+  await call(h, "PUT", "/v1/device", { apnsToken: "bb".repeat(32), lang: "tr" }, undefined, AUTH2);
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "Ekip" })).json;
+  await call(h, "POST", "/v1/packages/join", { key: pkg.key }, undefined, AUTH2);
+  const a = (await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "a.example.com", intervalMin: 5 })).json;
+
+  const m = (await call(h, "PATCH", `/v1/sites/${a.id}`, { muted: true })).json;
+  assert.equal(m.muted, true);
+  assert.equal(m.notifyDown, true, "diğer tercihler korunur");
+  assert.equal((await call(h, "GET", "/v1/state", undefined, undefined, AUTH2)).json.sites[0].muted, false);
+  h.siteStatus.set("a.example.com", 503);
+  await tick(h, "2026-11-19T11:10:00Z");
+  assert.deepEqual(h.pushes.map((p) => p.token.slice(0, 2)), ["bb"], "yalnızca sessize almayan üye");
+
+  // Paket sessize: ikinci üye
+  const pm = (await call(h, "PATCH", `/v1/packages/${pkg.id}`, { muted: true }, undefined, AUTH2)).json;
+  assert.equal(pm.muted, true);
+  assert.equal((await call(h, "GET", "/v1/state", undefined, undefined, AUTH2)).json.packages[0].muted, true);
+  assert.equal((await call(h, "GET", "/v1/state")).json.packages[0].muted, false);
+  h.siteStatus.set("a.example.com", 200);
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(h.pushes.length, 1, "ikisi de sessiz: düzelme bildirimi yok");
+
+  // Sesi açınca bildirimler geri gelir
+  await call(h, "PATCH", `/v1/sites/${a.id}`, { muted: false });
+  h.siteStatus.set("a.example.com", 503);
+  await tick(h, "2026-11-19T11:20:00Z");
+  assert.deepEqual(h.pushes.map((p) => p.token.slice(0, 2)), ["bb", "aa"]);
+});
+
+test("adres düzeltme: site yeni eklenmiş gibi sıfırlanır", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "aa".repeat(32), lang: "tr" });
+  h.siteStatus.set("shop.example.com", 404);
+  const s = (await call(h, "POST", "/v1/sites", { url: "shop.example.com/eski", intervalMin: 15 })).json;
+  const other = (await call(h, "POST", "/v1/sites", { url: "api.example.com", intervalMin: 15 })).json;
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(h.db.count("events"), 1);
+
+  assert.equal((await call(h, "PATCH", `/v1/sites/${s.id}`, { url: "api.example.com" })).status, 409);
+  assert.equal((await call(h, "PATCH", `/v1/sites/${s.id}`, { url: "ftp://x" })).status, 400);
+
+  h.siteStatus.set("shop.example.com", 200);
+  const r = await call(h, "PATCH", `/v1/sites/${s.id}`, { url: "https://shop.example.com/yeni" }, T("2026-11-19T11:16:00Z"));
+  assert.equal(r.status, 200);
+  assert.equal(r.json.url, "https://shop.example.com/yeni");
+  assert.equal(r.json.name, "shop.example.com/yeni", "varsayılan ad yeni adrese göre");
+  const hist = (await call(h, "GET", `/v1/sites/${s.id}/history`, undefined, T("2026-11-19T11:16:30Z"))).json;
+  assert.equal(hist.events.length, 0, "olaylar silindi");
+  assert.deepEqual(hist.checks.map((c: number[]) => c[1]), [200], "eski kontroller silindi, ilk kontrol hemen yapıldı");
+  const st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:16:30Z"))).json;
+  assert.equal(st.sites.find((x: any) => x.id === s.id).status, "up");
+  assert.equal(st.sites.find((x: any) => x.id === other.id).recent.length, 2, "diğer sitenin geçmişi duruyor");
+  assert.equal(h.pushes.length, 1, "adres değişince yanlış 'düzeldi' bildirimi yok");
+
+  // Elle verilen ad korunur
+  await call(h, "PATCH", `/v1/sites/${other.id}`, { name: "API" });
+  const r2 = (await call(h, "PATCH", `/v1/sites/${other.id}`, { url: "api2.example.com" })).json;
+  assert.equal(r2.name, "API");
 });

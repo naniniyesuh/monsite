@@ -137,7 +137,7 @@ export async function jobsFor(env: Env, siteIds?: string[]): Promise<CheckJob[]>
   });
 }
 
-export interface Recipient extends DeviceRow { site_id: string; nd: number; nu: number }
+export interface Recipient extends DeviceRow { site_id: string; nd: number; nu: number; smu: number; pmu: number }
 
 /** Durumu değişen siteler için bildirim alacak üyeler (tercihleriyle). */
 export async function recipientsFor(env: Env, sites: SiteRow[]): Promise<Recipient[]> {
@@ -145,11 +145,13 @@ export async function recipientsFor(env: Env, sites: SiteRow[]): Promise<Recipie
   const out: Recipient[] = [];
   for (const chunk of chunks(sites, 40)) {
     const r = await env.DB.prepare(
-      `SELECT d.*, s.id AS site_id, COALESCE(sp.notify_down, 1) AS nd, COALESCE(sp.notify_up, 1) AS nu
+      `SELECT d.*, s.id AS site_id, COALESCE(sp.notify_down, 1) AS nd, COALESCE(sp.notify_up, 1) AS nu,
+              COALESCE(sp.muted, 0) AS smu, COALESCE(pp.muted, 0) AS pmu
        FROM sites s
        JOIN members m ON m.package_id = s.package_id
        JOIN devices d ON d.id = m.device_id
        LEFT JOIN site_prefs sp ON sp.site_id = s.id AND sp.device_id = d.id
+       LEFT JOIN package_prefs pp ON pp.package_id = s.package_id AND pp.device_id = d.id
        WHERE s.id IN (${chunk.map(() => "?").join(",")})`,
     ).bind(...chunk.map((s) => s.id)).all<Recipient>();
     out.push(...r.results);
@@ -171,7 +173,59 @@ export async function runsOf(env: Env, packageIds: string[], sinceMin: number): 
   });
 }
 
-export interface Prefs { nd: number; nu: number }
+export interface Prefs { nd: number; nu: number; mu?: number }
+
+// ---------------------------------------------------------------- Türkiye kontrol noktası
+
+/** Ajan bu süreden uzun süredir yoklamadıysa çevrimdışı sayılır (ms). */
+export const PROBE_OFFLINE_MS = 3 * 60_000;
+
+export interface ProbeState {
+  /** Sunucuda ajan anahtarı tanımlı mı */
+  configured: boolean;
+  /** Ajan en az bir kez bağlandı: ana durum Türkiye'den belirlenir */
+  active: boolean;
+  seenAt: number | null;
+  /** Ajanın kendi internet bağlantısı en son ne zaman sorunluydu */
+  netFailAt: number | null;
+  alert: string | null;
+}
+
+export async function metaGet(env: Env, keys: string[]): Promise<Map<string, string>> {
+  const r = await env.DB.prepare(`SELECT key, value FROM meta WHERE key IN (${keys.map(() => "?").join(",")})`)
+    .bind(...keys).all<{ key: string; value: string }>();
+  return new Map(r.results.map((x) => [x.key, x.value]));
+}
+
+export function metaSet(env: Env, key: string, value: string) {
+  return env.DB.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(key, value);
+}
+
+export function agentConfigured(env: Env): boolean {
+  return (env.AGENT_TOKEN_SHA256 ?? "").split(",").some((s) => /^[0-9a-f]{64}$/.test(s.trim()));
+}
+
+export async function probeState(env: Env): Promise<ProbeState> {
+  const m = await metaGet(env, ["agent_active", "agent_seen", "agent_net_fail", "agent_alert"]);
+  const configured = agentConfigured(env);
+  return {
+    configured,
+    active: configured && m.get("agent_active") === "1",
+    seenAt: m.has("agent_seen") ? Number(m.get("agent_seen")) : null,
+    netFailAt: m.has("agent_net_fail") ? Number(m.get("agent_net_fail")) : null,
+    alert: m.get("agent_alert") ?? null,
+  };
+}
+
+export function probeJson(p: ProbeState, nowMs: number) {
+  return {
+    // "tr": ana durum Türkiye'den; "global": Cloudflare'den (ajan yok)
+    mode: p.active ? "tr" : "global",
+    online: p.active ? p.seenAt !== null && nowMs - p.seenAt < PROBE_OFFLINE_MS : null,
+    seenAt: p.seenAt,
+    netFailAt: p.netFailAt,
+  };
+}
 
 function parseIps(raw: string | null | undefined): string[] | null {
   if (!raw) return null;
@@ -192,7 +246,7 @@ export async function ipStats(env: Env, siteId: string, nowMs: number, days: num
   return r.results.map((x) => ({ ip: x.ip, hits: Number(x.hits) }));
 }
 
-export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], prefs?: Prefs, monitored = true) {
+export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], prefs?: Prefs, monitored = true, trMode = false) {
   return {
     id: s.id,
     packageId: s.package_id,
@@ -203,6 +257,8 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
     intervalMin: s.interval_min,
     notifyDown: (prefs?.nd ?? 1) === 1,
     notifyUp: (prefs?.nu ?? 1) === 1,
+    // Bu telefonda sessize alındı (izleme sürer)
+    muted: (prefs?.mu ?? 0) === 1,
     paused: s.paused === 1,
     status: s.status,
     statusSince: s.status_since,
@@ -217,6 +273,16 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
       : nextRun(s.interval_min, s.anchor_min, nowMs) * 60_000,
     // En yeni başta, en fazla 24 sonuç: [zaman(ms), kod] (kod -1 = bağlantı yok)
     recent: recent.slice(0, 24).map(([at, code]) => [at * 60_000, code]),
+    // Türkiye kontrol noktası varken: yurt dışından (Cloudflare) erişim durumu, yalnızca bilgi
+    abroad: trMode ? {
+      status: s.cf_status ?? "unknown",
+      since: s.cf_since ?? null,
+      code: s.cf_code ?? null,
+      error: s.cf_status === "down" ? (s.cf_error ?? null) : null,
+      at: s.cf_at ?? null,
+    } : null,
+    // "Şimdi kontrol et" Türkiye kontrol noktasına iletildi, sonuç birkaç saniye içinde gelir
+    checkPending: trMode && (s.tr_force ?? 0) === 1,
     createdAt: s.created_at,
   };
 }
@@ -225,10 +291,11 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
 export async function siteState(env: Env, deviceId: string, site: SiteRow, nowMs: number) {
   const runs = await runsOf(env, [site.package_id], Math.floor(nowMs / 60_000) - 25 * 60);
   const recent = runs.filter((r) => site.id in r.data).map((r) => [r.at, r.data[site.id]] as [number, number]);
-  const p = await env.DB.prepare("SELECT notify_down AS nd, notify_up AS nu FROM site_prefs WHERE site_id = ? AND device_id = ?")
+  const p = await env.DB.prepare("SELECT notify_down AS nd, notify_up AS nu, muted AS mu FROM site_prefs WHERE site_id = ? AND device_id = ?")
     .bind(site.id, deviceId).first<Prefs>();
   const pkg = await env.DB.prepare("SELECT monitoring FROM packages WHERE id = ?").bind(site.package_id).first<{ monitoring: number }>();
-  return siteJson(site, nowMs, recent, p ?? undefined, (pkg?.monitoring ?? 1) !== 0);
+  const probe = await probeState(env);
+  return siteJson(site, nowMs, recent, p ?? undefined, (pkg?.monitoring ?? 1) !== 0, probe.active);
 }
 
 /** Cihazın üye olduğu paketler ve siteleri, son sonuçlarıyla. */
@@ -241,9 +308,12 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
   const counts = ids.length
     ? (await env.DB.prepare(`SELECT package_id, COUNT(*) AS n FROM members WHERE package_id IN (${ids.map(() => "?").join(",")}) GROUP BY package_id`).bind(...ids).all<{ package_id: string; n: number }>()).results
     : [];
-  const prefs = (await env.DB.prepare("SELECT site_id, notify_down AS nd, notify_up AS nu FROM site_prefs WHERE device_id = ?")
+  const prefs = (await env.DB.prepare("SELECT site_id, notify_down AS nd, notify_up AS nu, muted AS mu FROM site_prefs WHERE device_id = ?")
     .bind(deviceId).all<Prefs & { site_id: string }>()).results;
   const prefBy = new Map(prefs.map((p) => [p.site_id, p]));
+  const pkgMuted = new Set((await env.DB.prepare("SELECT package_id FROM package_prefs WHERE device_id = ? AND muted = 1")
+    .bind(deviceId).all<{ package_id: string }>()).results.map((r) => r.package_id));
+  const probe = await probeState(env);
 
   // Son 24 sonuç için 25 saat yeter (en uzun aralık 1 saat).
   const runs = await runsOf(env, ids, Math.floor(nowMs / 60_000) - 25 * 60);
@@ -256,7 +326,7 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
     }
   }
   const monitoredPkg = new Set(pkgs.filter((p) => p.monitoring !== 0).map((p) => p.id));
-  const json = sites.map((s) => siteJson(s, nowMs, bySite.get(s.id) ?? [], prefBy.get(s.id), monitoredPkg.has(s.package_id)));
+  const json = sites.map((s) => siteJson(s, nowMs, bySite.get(s.id) ?? [], prefBy.get(s.id), monitoredPkg.has(s.package_id), probe.active));
 
   const lastCron = await env.DB.prepare("SELECT value FROM meta WHERE key = 'last_cron'").first<{ value: string }>();
   const push = await env.DB.prepare("SELECT push_at, push_result FROM devices WHERE id = ?")
@@ -271,6 +341,8 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
     // saatlerce geç gösterebildiği için uygulamadaki atlanabilir güncelleme hatırlatmasına ikinci kaynak.
     latestVersion: env.LATEST_APP_VERSION || null,
     isAdmin: isAdmin(env, deviceId),
+    // Türkiye kontrol noktasının durumu (2.3.1)
+    probe: probeJson(probe, nowMs),
     packages: pkgs.map((p) => ({
       id: p.id,
       name: p.name,
@@ -281,6 +353,12 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
       timeoutS: p.timeout_s,
       monitoring: p.monitoring !== 0,
       sites: sites.filter((s) => s.package_id === p.id).length,
+      // Bakım modu (tüm üyeler için): açıkken ve kapatıldıktan sonraki 5 dakika bildirim gitmez
+      maintenance: p.maintenance === 1,
+      maintenanceSince: p.maintenance === 1 ? (p.maintenance_since ?? null) : null,
+      quietUntil: p.maintenance !== 1 && (p.quiet_until ?? 0) > nowMs ? p.quiet_until : null,
+      // Bu telefonda paket sessize alındı
+      muted: pkgMuted.has(p.id),
       createdAt: p.created_at,
     })),
     // 2.0.x sürümleri için düz liste; 2.1 siteleri packageId ile gruplar.
