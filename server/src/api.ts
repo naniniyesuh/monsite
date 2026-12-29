@@ -297,6 +297,12 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
           st.push(env.DB.prepare("UPDATE sites SET cf_status = 'unknown', cf_since = NULL, cf_code = NULL, cf_error = NULL, cf_at = NULL WHERE package_id = ?").bind(pkg.id));
         }
       }
+      // Kontrol noktalarının bildirimleri (tüm üyeler için)
+      if (typeof b.notifyTr === "boolean" || typeof b.notifyGlobal === "boolean") {
+        next.notify_tr = typeof b.notifyTr === "boolean" ? (b.notifyTr ? 1 : 0) : (pkg.notify_tr ?? 1);
+        next.notify_global = typeof b.notifyGlobal === "boolean" ? (b.notifyGlobal ? 1 : 0) : (pkg.notify_global ?? 1);
+        st.push(env.DB.prepare("UPDATE packages SET notify_tr = ?, notify_global = ? WHERE id = ?").bind(next.notify_tr, next.notify_global, pkg.id));
+      }
       let muted: boolean | undefined;
       if (typeof b.muted === "boolean") {
         // Sessize alma telefona özeldir.
@@ -547,6 +553,8 @@ function packageJson(p: PackageRow, deviceId: string, members: number, nowMs = 0
     quietUntil: p.maintenance !== 1 && (p.quiet_until ?? 0) > nowMs ? p.quiet_until : null,
     vantageTr: (p.vantage_tr ?? 1) === 1,
     vantageGlobal: (p.vantage_global ?? 1) === 1,
+    notifyTr: (p.notify_tr ?? 1) === 1,
+    notifyGlobal: (p.notify_global ?? 1) === 1,
     createdAt: p.created_at,
   };
 }

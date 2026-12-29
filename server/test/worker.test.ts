@@ -966,3 +966,64 @@ test("kontrol noktaları: paket ayarıyla Türkiye ya da yurt dışı kapatılı
   assert.equal(st.sites[0].status, "down");
   assert.equal(st.sites[0].abroad, null);
 });
+
+test("yurt dışı bildirimleri: iki turla doğrulanır, paket ayarıyla herkes için kapatılır", async () => {
+  const h = await harness();
+  h.env.AGENT_TOKEN_SHA256 = await sha256Hex(AGENT);
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), lang: "tr", tz: "Europe/Istanbul" });
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "P" })).json;
+  assert.equal(pkg.notifyTr, true);
+  assert.equal(pkg.notifyGlobal, true);
+  const a = (await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "a.example.com", name: "Kurum", intervalMin: 5 })).json;
+  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:07:30Z");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: true, code: 200 }] }, "2026-11-19T11:07:35Z");
+  await tick(h, "2026-11-19T11:10:00Z");
+  assert.equal(h.pushes.length, 0);
+
+  // Yurt dışından kapandı: iki tam tur (6 deneme) sonra bildirim
+  h.siteStatus.set("a.example.com", 403);
+  h.probes = [];
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(h.probes.filter((p) => p.host === "a.example.com").length, 6);
+  assert.equal(h.pushes.length, 1);
+  assert.equal(h.pushes[0].body.aps.alert.title, "Kurum yurt dışından erişilemiyor");
+  assert.equal(h.pushes[0].body.aps.alert.body, "HTTP 403 · 14:15, Frankfurt kontrolünde, 6 denemede yanıt alınamadı.");
+  assert.equal(h.pushes[0].body.kind, "abroad-down");
+  // Erişilemezken her dakika tek denemeyle bakılır; tekrar bildirim yok
+  h.probes = [];
+  await tick(h, "2026-11-19T11:16:00Z");
+  assert.equal(h.probes.filter((p) => p.host === "a.example.com").length, 1);
+  assert.equal(h.pushes.length, 1);
+  h.siteStatus.set("a.example.com", 200);
+  await tick(h, "2026-11-19T11:17:00Z");
+  assert.equal(h.pushes.length, 2);
+  assert.equal(h.pushes[1].body.aps.alert.title, "Kurum yurt dışından tekrar erişilebilir");
+  assert.equal(h.pushes[1].body.aps.alert.body, "Frankfurt · Kesinti 2 dakika sürdü.");
+
+  // Yurt dışı bildirimleri paket ayarıyla kapatıldı (herkes için)
+  const off = (await call(h, "PATCH", `/v1/packages/${pkg.id}`, { notifyGlobal: false })).json;
+  assert.equal(off.notifyGlobal, false);
+  h.siteStatus.set("a.example.com", 403);
+  await tick(h, "2026-11-19T11:20:00Z");
+  assert.equal(h.pushes.length, 2, "yurt dışı bildirimi kapalı");
+  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:20:10Z"))).json;
+  assert.equal(st.sites[0].abroad.status, "down", "kontrol sürüyor");
+  assert.equal(st.packages[0].notifyGlobal, false);
+  assert.equal(st.probe.globalCountry, "DE");
+  assert.equal(st.probe.globalCity, "Frankfurt");
+
+  // Türkiye bildirimleri kapatıldı: Türkiye kesintisi bildirilmez
+  await call(h, "PATCH", `/v1/packages/${pkg.id}`, { notifyTr: false });
+  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:25:01Z");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: false, code: 500, attempts: 6 }] }, "2026-11-19T11:25:20Z");
+  assert.equal(h.pushes.length, 2);
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:25:30Z"))).json;
+  assert.equal(st.sites[0].status, "down");
+  // Geri açınca bir sonraki geçiş bildirilir
+  await call(h, "PATCH", `/v1/packages/${pkg.id}`, { notifyTr: true });
+  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:26:01Z");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: true, code: 200 }] }, "2026-11-19T11:26:05Z");
+  assert.equal(h.pushes.length, 3);
+  assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir");
+});

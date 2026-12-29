@@ -2,8 +2,9 @@
 
 import { checkWithRetries, resolveIps } from "./check.ts";
 import { pushResultText, sendPushAnyEnv, type PushConfig } from "./apns.ts";
-import { downMessage, inQuietHours, langOf, upMessage } from "./messages.ts";
-import { recipientsFor } from "./data.ts";
+import { abroadDownMessage, abroadUpMessage, downMessage, inQuietHours, langOf, upMessage } from "./messages.ts";
+import { recipientsFor, type Recipient } from "./data.ts";
+import { coloInfo } from "./colo.ts";
 import type { CheckJob, CheckResult, D1Statement, Env, PackageRow, SiteRow } from "./types.ts";
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
@@ -108,25 +109,53 @@ export async function runJobs(env: Env, jobs: CheckJob[], tickMin: number, opts:
 /** Cloudflare'den kontrol edip yalnızca "yurt dışı" sonucu olarak kaydeder (bildirim yok). */
 export async function runAbroad(env: Env, jobs: CheckJob[], opts: RunOptions = {}): Promise<number> {
   if (jobs.length === 0) return 0;
-  const results = await checkJobs(jobs, opts, false);
-  await applyAbroad(env, jobs, results, opts.nowMs ?? Date.now());
+  // Deneme sayısı yurt dışı durumuna göre: yurt dışından zaten erişilemiyorsa tek deneme, değilse iki tam tur
+  const asAbroad = jobs.map((j) => ({ ...j, site: { ...j.site, status: j.site.cf_status ?? "unknown" } }));
+  const results = await checkJobs(asAbroad, opts, false);
+  await applyAbroad(env, jobs, results, opts.nowMs ?? Date.now(), opts);
   return jobs.length;
 }
 
-export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResult[], nowMs: number): Promise<void> {
+/**
+ * Yurt dışı sonuçlarını kaydeder. Durum değişirse (iki tam turla doğrulanmış) paketin yurt dışı bildirimleri
+ * açıksa ve paket bakımda değilse üyelere "yurt dışından erişilemiyor / tekrar erişilebilir" bildirimi gider.
+ */
+export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResult[], nowMs: number, opts: RunOptions = {}): Promise<Transition[]> {
   const st: D1Statement[] = [];
+  let transitions: Transition[] = [];
   jobs.forEach((job, i) => {
     const r = results[i];
     const to = r.ok ? "up" : "down";
-    if ((job.site.cf_status ?? "unknown") !== to) {
-      st.push(env.DB.prepare("UPDATE sites SET cf_status = ?, cf_since = ?, cf_code = ?, cf_error = ?, cf_at = ? WHERE id = ?")
-        .bind(to, nowMs, r.code, r.error, nowMs, job.site.id));
+    const from = job.site.cf_status ?? "unknown";
+    if (from !== to) {
+      st.push(env.DB.prepare("UPDATE sites SET cf_status = ?, cf_since = ?, cf_code = ?, cf_error = ?, cf_at = ? WHERE id = ? AND cf_status = ?")
+        .bind(to, nowMs, r.code, r.error, nowMs, job.site.id, from));
+      // Bildirim metni için önceki kesintinin başlangıcı status_since olarak taşınır
+      transitions.push({ site: { ...job.site, status_since: job.site.cf_since ?? null }, pkg: job.pkg, result: r, from, to });
     } else {
       st.push(env.DB.prepare("UPDATE sites SET cf_code = ?, cf_error = ?, cf_at = ? WHERE id = ?")
         .bind(r.code, r.error, nowMs, job.site.id));
     }
   });
   if (st.length) await env.DB.batch(st);
+  if (transitions.length === 0) return transitions;
+  const won = new Set((await env.DB.prepare(
+    `SELECT id FROM sites WHERE cf_since = ? AND id IN (${transitions.map(() => "?").join(",")})`,
+  ).bind(nowMs, ...transitions.map((t) => t.site.id)).all<{ id: string }>()).results.map((x) => x.id));
+  transitions = transitions.filter((t) => won.has(t.site.id));
+  const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs) && (t.pkg.notify_global ?? 1) === 1);
+  if (notifiable.length) {
+    const m = await env.DB.prepare("SELECT key, value FROM meta WHERE key IN ('cf_colo', 'cf_loc')").all<{ key: string; value: string }>();
+    const colo = m.results.find((x) => x.key === "cf_colo")?.value ?? null;
+    const city = coloInfo(colo).city;
+    await sendTransitionPushes(env, notifiable, nowMs, opts.fetchFn ?? fetch, (t, d) => {
+      const lang = langOf(d.lang);
+      return t.to === "down"
+        ? abroadDownMessage(t.site.name, city, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang)
+        : abroadUpMessage(t.site.name, city, t.site.status_since, nowMs, lang);
+    }, "abroad-");
+  }
+  return transitions;
 }
 
 /**
@@ -138,6 +167,7 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
   const fetchFn = opts.fetchFn ?? fetch;
   const nowMs = opts.nowMs ?? Date.now();
   const day = Math.floor(nowMs / 86_400_000);
+  void pushConfig;
 
   const statements: D1Statement[] = [];
   const perPackage = new Map<string, Record<string, number>>();
@@ -197,25 +227,34 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
   ).bind(nowMs, ...transitions.map((t) => t.site.id)).all<{ id: string }>()).results.map((x) => x.id));
   transitions = transitions.filter((t) => won.has(t.site.id));
 
-  const cfg = pushConfig(env);
-  // Bakımdaki paketlerin geçişleri kaydedilir ama kimseye bildirilmez.
-  const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs));
-  if (!cfg || notifiable.length === 0) return transitions;
+  // Bakımdaki paketlerin ve bu kontrol noktasının bildirimleri kapatılmış paketlerin geçişleri kaydedilir ama bildirilmez.
+  const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs)
+    && (source === "tr" ? (t.pkg.notify_tr ?? 1) : (t.pkg.notify_global ?? 1)) === 1);
+  await sendTransitionPushes(env, notifiable, nowMs, fetchFn, (t, d) => {
+    const lang = langOf(d.lang);
+    return t.to === "down"
+      ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang)
+      : upMessage(t.site.name, t.site.status_since, nowMs, lang);
+  }, "");
+  return transitions;
+}
 
-  const byId = new Map(notifiable.map((t) => [t.site.id, t]));
-  const recipients = (await recipientsFor(env, notifiable.map((t) => t.site)))
+
+/** Geçişleri, sessize almamış ve tercihi uyan üyelere bildirir. */
+export async function sendTransitionPushes(env: Env, transitions: Transition[], nowMs: number, fetchFn: RunOptions["fetchFn"],
+  textFor: (t: Transition, d: Recipient) => { title: string; body: string }, kindPrefix: string): Promise<number> {
+  const cfg = pushConfig(env);
+  if (!cfg || transitions.length === 0) return 0;
+  const byId = new Map(transitions.map((t) => [t.site.id, t]));
+  const recipients = (await recipientsFor(env, transitions.map((t) => t.site)))
     .filter((r) => r.apns_token && shouldNotify(byId.get(r.site_id) as Transition, r));
   const invalid: string[] = [];
   const pushLog: D1Statement[] = [];
   await Promise.all(recipients.map(async (d) => {
     const t = byId.get(d.site_id) as Transition;
-    const lang = langOf(d.lang);
-    const text = t.to === "down"
-      ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang)
-      : upMessage(t.site.name, t.site.status_since, nowMs, lang);
     const quiet = inQuietHours(nowMs, d.tz, d.quiet_start, d.quiet_end);
     const res = await sendPushAnyEnv(cfg, d.apns_token as string, d.apns_env, {
-      ...text, quiet, threadId: t.site.id, data: { siteId: t.site.id, kind: t.to },
+      ...textFor(t, d), quiet, threadId: t.site.id, data: { siteId: t.site.id, kind: kindPrefix + t.to },
     }, Math.floor(nowMs / 1000), fetchFn);
     pushLog.push(env.DB.prepare("UPDATE devices SET push_at = ?, push_result = ?, apns_env = ? WHERE id = ?")
       .bind(nowMs, pushResultText(res), res.env, d.id));
@@ -225,7 +264,7 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
   const after = [...pushLog, ...[...new Set(invalid)].map((id) =>
     env.DB.prepare("UPDATE devices SET apns_token = NULL WHERE id = ?").bind(id))];
   if (after.length) await env.DB.batch(after);
-  return transitions;
+  return recipients.length;
 }
 
 /** Bir grup için "dış istek" maliyeti: en kötü durumda tüm turların denemeleri + DNS çözümlemesi + olası bildirim. */

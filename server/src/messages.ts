@@ -76,6 +76,24 @@ export function upMessage(name: string, downSinceMs: number | null, atMs: number
   return { title: `${name} is back up`, body: dur ? `Downtime lasted ${dur}.` : "The site is responding again." };
 }
 
+/** Yurt dışı (Cloudflare) kontrol noktasından erişilemiyor / tekrar erişilebilir */
+export function abroadDownMessage(name: string, city: string | null, code: number | null, error: string | null, attempts: number, atMs: number, tz: string, lang: Lang) {
+  const t = localTime(atMs, tz);
+  const r = reason(code, error, lang);
+  if (lang === "tr") {
+    return { title: `${name} yurt dışından erişilemiyor`, body: `${r} · ${t}${city ? `, ${city}` : ""} kontrolünde${attempts > 1 ? `, ${attempts} denemede yanıt alınamadı` : ""}.` };
+  }
+  return { title: `${name} is unreachable from abroad`, body: `${r} · ${t}${city ? ` ${city}` : ""} check${attempts > 1 ? `, no response after ${attempts} attempts` : ""}.` };
+}
+
+export function abroadUpMessage(name: string, city: string | null, downSinceMs: number | null, atMs: number, lang: Lang) {
+  const dur = downSinceMs ? formatDuration(atMs - downSinceMs, lang) : null;
+  if (lang === "tr") {
+    return { title: `${name} yurt dışından tekrar erişilebilir`, body: `${city ? `${city} · ` : ""}${dur ? `Kesinti ${dur} sürdü.` : "Site yeniden yanıt veriyor."}` };
+  }
+  return { title: `${name} is reachable from abroad again`, body: `${city ? `${city} · ` : ""}${dur ? `Downtime lasted ${dur}.` : "The site is responding again."}` };
+}
+
 export function testMessage(lang: Lang) {
   return lang === "tr"
     ? { title: "UpSite test bildirimi", body: "Bildirimler çalışıyor. Bir siteniz erişilemez olursa böyle haber vereceğiz." }

@@ -112,6 +112,7 @@ struct SiteState: Codable {
         /// Yurt dışı (Cloudflare) kontrollerinin yapıldığı veri merkezi (ör. FRA) ve ülke kodu (ör. DE)
         var globalColo: String? = nil
         var globalCountry: String? = nil
+        var globalCity: String? = nil
         var isTurkey: Bool { mode == "tr" }
         var seen: Date? { seenAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
     }
@@ -138,6 +139,9 @@ struct SitePackage: Identifiable, Codable, Hashable {
     /// Kontrol noktaları (2.3.1): Türkiye ve yurt dışı; ikisi birden kapatılamaz
     var vantageTr: Bool? = nil
     var vantageGlobal: Bool? = nil
+    /// Kontrol noktalarının bildirimleri (paket ayarı, tüm üyeler için)
+    var notifyTr: Bool? = nil
+    var notifyGlobal: Bool? = nil
     var createdAt: Double
 
     var isMonitoring: Bool { monitoring ?? true }
@@ -145,6 +149,8 @@ struct SitePackage: Identifiable, Codable, Hashable {
     var isMuted: Bool { muted ?? false }
     var usesTurkey: Bool { vantageTr ?? true }
     var usesGlobal: Bool { vantageGlobal ?? true }
+    var notifiesTurkey: Bool { notifyTr ?? true }
+    var notifiesGlobal: Bool { notifyGlobal ?? true }
     var maintenanceStart: Date? { maintenanceSince.map { Date(timeIntervalSince1970: $0 / 1000) } }
     var quietEnd: Date? { quietUntil.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
@@ -346,7 +352,7 @@ enum Vantage {
     /// "Almanya (Frankfurt)"; bilinmiyorsa "Yurt dışı"
     static func globalName(_ probe: SiteState.Probe?) -> String {
         let country = country(probe?.globalCountry)
-        let city = probe?.globalColo.flatMap { cities[$0] }
+        let city = probe?.globalCity ?? probe?.globalColo.flatMap { cities[$0] }
         switch (country, city) {
         case let (c?, t?): return "\(c) (\(t))"
         case let (c?, nil): return c

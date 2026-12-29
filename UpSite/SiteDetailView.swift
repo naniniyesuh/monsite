@@ -303,9 +303,11 @@ private struct VantageCard: View {
         VStack(alignment: .leading, spacing: 10) {
             if fromTurkey {
                 row(flag: "🇹🇷", title: Vantage.turkeyName, value: turkeyText, color: turkeyColor,
-                    note: offline ? probeSeen.map { L.s("probe.offlineSince", SiteText.relative($0)) } ?? L.s("probe.offline") : L.s("vantage.notifies"))
+                    note: offline ? probeSeen.map { L.s("probe.offlineSince", SiteText.relative($0)) } ?? L.s("probe.offline")
+                        : (pkg.notifiesTurkey ? nil : L.s("vantage.notifyOff")))
             } else {
-                row(flag: "🌍", title: Vantage.globalName(probe), value: turkeyText, color: turkeyColor, note: L.s("vantage.notifies"))
+                row(flag: "🌍", title: Vantage.globalName(probe), value: turkeyText, color: turkeyColor,
+                    note: pkg.notifiesGlobal ? nil : L.s("vantage.notifyOff"))
             }
             if fromTurkey, pkg.usesGlobal {
                 Divider().overlay(Theme.divider)
@@ -362,7 +364,7 @@ private struct VantageCard: View {
             if let since = a.sinceDate { parts.append(L.s("site.downFor", SiteText.span(from: since))) }
         }
         if let at = a.checkedAt { parts.append(L.s("abroad.checked", SiteText.relative(at))) }
-        if a.isDown { parts.append(L.s("abroad.noNotify")) }
+        if !pkg.notifiesGlobal { parts.append(L.s("vantage.notifyOffShort")) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

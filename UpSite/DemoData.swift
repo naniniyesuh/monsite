@@ -28,7 +28,7 @@ enum DemoData {
     }
 
     /// Türkiye kontrol noktası bağlı ve çevrimiçi
-    static var probe: SiteState.Probe { .init(mode: "tr", online: true, seenAt: ms(Date().addingTimeInterval(-8)), netFailAt: nil, globalColo: "FRA", globalCountry: "DE") }
+    static var probe: SiteState.Probe { .init(mode: "tr", online: true, seenAt: ms(Date().addingTimeInterval(-8)), netFailAt: nil, globalColo: "AMS", globalCountry: "NL", globalCity: "Amsterdam") }
 
     static func state() -> ([SitePackage], [Site], Date?) {
         let created = Date().addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000

@@ -76,32 +76,7 @@ struct PackageView: View {
             }
 
             if pkg.isMonitoring && store.turkeyProbe {
-                Section {
-                    Toggle(isOn: Binding(get: { pkg.usesTurkey }, set: { on in
-                        Task {
-                            do { try await store.setVantages(pkg, turkey: on, global: pkg.usesGlobal); monitorError = nil } catch { monitorError = error.localizedDescription }
-                        }
-                    })) {
-                        Label { Text(Vantage.turkeyName) } icon: { Text("🇹🇷") }
-                    }
-                    .disabled(pkg.usesTurkey && !pkg.usesGlobal)
-                    .tint(Theme.barUp)
-                    .themedRow()
-                    Toggle(isOn: Binding(get: { pkg.usesGlobal }, set: { on in
-                        Task {
-                            do { try await store.setVantages(pkg, turkey: pkg.usesTurkey, global: on); monitorError = nil } catch { monitorError = error.localizedDescription }
-                        }
-                    })) {
-                        Label { Text(Vantage.globalName(store.probe)) } icon: { Text("🌍") }
-                    }
-                    .disabled(pkg.usesGlobal && !pkg.usesTurkey)
-                    .tint(Theme.barUp)
-                    .themedRow()
-                } header: {
-                    SectionLabel(text: L.s("vantage.section"))
-                } footer: {
-                    Text(pkg.usesTurkey ? (pkg.usesGlobal ? L.s("vantage.footerBoth") : L.s("vantage.footerTurkey")) : L.s("vantage.footerGlobal"))
-                }
+                VantageSection(pkg: pkg, error: $monitorError)
             }
 
             Section {
@@ -695,5 +670,52 @@ struct ImportFormatView: View {
     private func rule(_ icon: String, _ text: String) -> some View {
         Label { Text(text).font(.subheadline).foregroundStyle(Theme.text) } icon: { Image(systemName: icon).foregroundStyle(Theme.accent) }
             .themedRow()
+    }
+}
+
+
+/// Paket sayfası: kontrol noktaları (kontrol ve bildirim anahtarları; ikisi de paketteki herkes için geçerli).
+struct VantageSection: View {
+    @EnvironmentObject private var store: SiteStore
+    let pkg: SitePackage
+    @Binding var error: String?
+
+    var body: some View {
+        Section {
+            vantage(flag: "🇹🇷", name: Vantage.turkeyName, checks: pkg.usesTurkey, notifies: pkg.notifiesTurkey, lastOn: pkg.usesTurkey && !pkg.usesGlobal,
+                    setCheck: { on in try await store.setVantages(pkg, turkey: on, global: pkg.usesGlobal) },
+                    setNotify: { on in try await store.setVantageNotify(pkg, turkey: on, global: pkg.notifiesGlobal) })
+            vantage(flag: "🌍", name: Vantage.globalName(store.probe), checks: pkg.usesGlobal, notifies: pkg.notifiesGlobal, lastOn: pkg.usesGlobal && !pkg.usesTurkey,
+                    setCheck: { on in try await store.setVantages(pkg, turkey: pkg.usesTurkey, global: on) },
+                    setNotify: { on in try await store.setVantageNotify(pkg, turkey: pkg.notifiesTurkey, global: on) })
+        } header: {
+            SectionLabel(text: L.s("vantage.section"))
+        } footer: {
+            Text(L.s("vantage.footer"))
+        }
+    }
+
+    @ViewBuilder
+    private func vantage(flag: String, name: String, checks: Bool, notifies: Bool, lastOn: Bool,
+                         setCheck: @escaping (Bool) async throws -> Void, setNotify: @escaping (Bool) async throws -> Void) -> some View {
+        Toggle(isOn: Binding(get: { checks }, set: { on in run { try await setCheck(on) } })) {
+            Label { Text(name) } icon: { Text(flag) }
+        }
+        .disabled(lastOn)
+        .tint(Theme.barUp)
+        .themedRow()
+        if checks {
+            Toggle(isOn: Binding(get: { notifies }, set: { on in run { try await setNotify(on) } })) {
+                Text(L.s("vantage.notify")).font(.subheadline).foregroundStyle(Theme.text2).padding(.leading, 34)
+            }
+            .tint(Theme.accent)
+            .themedRow()
+        }
+    }
+
+    private func run(_ op: @escaping () async throws -> Void) {
+        Task {
+            do { try await op(); error = nil } catch { self.error = error.localizedDescription }
+        }
     }
 }

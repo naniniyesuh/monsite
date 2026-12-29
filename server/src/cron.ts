@@ -40,9 +40,10 @@ export async function scheduled(env: Env, ctx: Ctx, scheduledMs: number, opts: R
 
   const all = await jobsFor(env);
   // Ana durumu Türkiye'den belirlenen paketler: burada yalnızca yurt dışı (Cloudflare) kontrolü, planlı
-  // sıklıkta ve yalnızca paketin yurt dışı kontrol noktası açıksa; bildirim üretmez.
+  // sıklıkta ve yalnızca paketin yurt dışı kontrol noktası açıksa. Yurt dışı bildirimleri paket ayarıyla kapatılabilir.
   const abroad = all.filter((j) => abroadInfo(probe, j.pkg)
-    && (isDue(j.site.interval_min, j.site.anchor_min, tick) || (j.site.cf_at ?? null) === null));
+    // yurt dışından erişilemiyorsa düzelmeyi yakalamak için her dakika
+    && (isDue(j.site.interval_min, j.site.anchor_min, tick) || (j.site.cf_at ?? null) === null || j.site.cf_status === "down"));
   let batches = abroad.length ? await dispatch(env, ctx, abroad, tick, scheduledMs, opts, "abroad") : 0;
 
   // Ana durumu Cloudflare'den belirlenen paketler (ajan yok ya da paketin Türkiye kontrol noktası kapalı).

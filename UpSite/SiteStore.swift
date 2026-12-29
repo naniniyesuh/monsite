@@ -281,6 +281,14 @@ final class SiteStore: ObservableObject {
         await refresh()
     }
 
+    /// Kontrol noktalarının bildirimlerini açar/kapatır (paketteki herkes için).
+    func setVantageNotify(_ pkg: SitePackage, turkey: Bool, global: Bool) async throws {
+        guard let i = packages.firstIndex(where: { $0.id == pkg.id }) else { return }
+        if demo { packages[i].notifyTr = turkey; packages[i].notifyGlobal = global; return }
+        let p = try await api.updatePackage(pkg.id, ["notifyTr": turkey, "notifyGlobal": global])
+        if let j = packages.firstIndex(where: { $0.id == p.id }) { packages[j] = p }
+    }
+
     /// Bu telefonda paketin bildirimlerini sessize alır / açar.
     func setPackageMuted(_ pkg: SitePackage, _ on: Bool) async {
         guard let i = packages.firstIndex(where: { $0.id == pkg.id }) else { return }

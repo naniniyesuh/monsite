@@ -185,14 +185,14 @@ New in 2.3: The Certificates tab checks each domain's TLS certificate and whethe
 
 ---
 
-## 1g. Sürüm 2.3.1 (10)
+## 1g. Sürüm 2.3.1 (11)
 
 Küçük güncelleme: hata düzeltmeleri ve kullanım kolaylıkları. Yeni izin yok, gizlilik etiketi değişmez (yeni veri türü
 toplanmıyor), hesap/ödeme yok. Sunucu ve Türkiye kontrol noktası (VPS ajanı) sürümden önce yayında; eski sürümlerle uyumlu.
 
 **Bu sürümdeki yenilikler**
 ```
-• Türkiye ve yurt dışından kontrol: siteler artık Türkiye'den de kontrol ediliyor. Site ayrıntısında iki sonuç ayrı görünür; bildirimler Türkiye sonucuna göre gelir. Paket ayarlarından istediğiniz kontrol noktasını kapatabilirsiniz.
+• Türkiye ve yurt dışından kontrol: siteler artık Türkiye'den de kontrol ediliyor. Site ayrıntısında iki sonuç ayrı görünür; her ikisi de ayrı bildirim gönderir. Paket ayarlarından her kontrol noktasını ya da bildirimlerini kapatabilirsiniz.
 • Bakım modu: planlı çalışmalarda paketteki herkes için bildirimleri durdurun, yanlış alarm almayın.
 • Sessize alma: bir siteyi ya da paketi yalnızca bu telefonda sessize alın; izleme sürer.
 • Site adresini düzenleyebilirsiniz.
@@ -202,7 +202,7 @@ toplanmıyor), hesap/ödeme yok. Sunucu ve Türkiye kontrol noktası (VPS ajanı
 
 **What's New**
 ```
-• Checks from Turkey and abroad: sites are now also checked from Turkey. Site details show both results; notifications follow the Turkey result. You can turn either checkpoint off in package settings.
+• Checks from Turkey and abroad: sites are now also checked from Turkey. Site details show both results, and each sends its own notifications. In package settings you can turn either checkpoint or its notifications off.
 • Maintenance mode: pause notifications for everyone in a package during planned work, with no false alarms.
 • Mute: mute a site or package on this phone only; monitoring continues.
 • You can now edit a site's address.
@@ -213,7 +213,7 @@ toplanmıyor), hesap/ödeme yok. Sunucu ve Türkiye kontrol noktası (VPS ajanı
 **İnceleme notunun başına**
 ```
 VERSION 2.3.1 IS A SMALL UPDATE: bug fixes and usability improvements. No new permissions, no new data collected (privacy label unchanged), no accounts, no payments, no features hidden or enabled remotely. Everything below is visible to you during review:
-1) Site details now show two results: "Turkey" (checked by our own small server in Istanbul) and the location of our Cloudflare check (e.g. "Germany (Frankfurt)"). Some sites only accept visitors from Turkey, so they looked down from Cloudflare. Notifications follow the Turkey result. Package page > Checkpoints lets the user turn either one off.
+1) Site details now show two results: "Turkey" (checked by our own small server in Istanbul) and the location of our Cloudflare check (e.g. "Germany (Frankfurt)"). Some sites only accept visitors from Turkey, so they looked down from Cloudflare. Each checkpoint sends its own notification ("down" / "unreachable from abroad"). Package page > Checkpoints lets the user turn either checkpoint, or its notifications, off for the whole package.
 2) Package page > Notifications: "Maintenance mode" (pauses notifications for all members of the package) and "Mute on this phone". Swipe a site to mute it.
 3) Edit (site details, top right) now allows correcting the site address.
 4) Certificates tab: the ↻ button in a package header checks all of its sites; the report button opens a package report that can be shared as CSV or PDF.

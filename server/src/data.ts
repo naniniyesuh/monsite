@@ -1,6 +1,7 @@
 // Veritabanı yardımcıları ve istemciye dönen JSON biçimleri.
 
 import { nextRun } from "./schedule.ts";
+import { coloInfo } from "./colo.ts";
 import type { CheckJob, DeviceRow, Env, PackageRow, SiteRow } from "./types.ts";
 
 export const RETENTION_DAYS = 8;
@@ -239,9 +240,10 @@ export function probeJson(p: ProbeState, nowMs: number) {
     online: p.active ? p.seenAt !== null && nowMs - p.seenAt < PROBE_OFFLINE_MS : null,
     seenAt: p.seenAt,
     netFailAt: p.netFailAt,
-    // Yurt dışı (Cloudflare) kontrollerinin yapıldığı yer
+    // Yurt dışı (Cloudflare) kontrollerinin yapıldığı yer: ülke veri merkezinden belirlenir
     globalColo: p.globalColo,
-    globalCountry: p.globalCountry,
+    globalCountry: coloInfo(p.globalColo, p.globalCountry).cc,
+    globalCity: coloInfo(p.globalColo, p.globalCountry).city,
   };
 }
 
@@ -387,6 +389,8 @@ export async function stateOf(env: Env, deviceId: string, nowMs: number) {
       // Kontrol noktaları (paket ayarı)
       vantageTr: (p.vantage_tr ?? 1) === 1,
       vantageGlobal: (p.vantage_global ?? 1) === 1,
+      notifyTr: (p.notify_tr ?? 1) === 1,
+      notifyGlobal: (p.notify_global ?? 1) === 1,
       createdAt: p.created_at,
     })),
     // 2.0.x sürümleri için düz liste; 2.1 siteleri packageId ile gruplar.

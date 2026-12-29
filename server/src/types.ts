@@ -89,6 +89,9 @@ export interface PackageRow {
   /** Kontrol noktaları: Türkiye (ajan) ve yurt dışı (Cloudflare); varsayılan ikisi de açık */
   vantage_tr?: number;
   vantage_global?: number;
+  /** Kontrol noktalarının bildirimleri (paket ayarı, tüm üyeler için) */
+  notify_tr?: number;
+  notify_global?: number;
   created_at: number;
 }
 
