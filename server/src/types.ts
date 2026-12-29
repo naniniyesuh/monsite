@@ -124,6 +124,8 @@ export interface SiteRow {
   cf_code?: number | null;
   cf_error?: string | null;
   cf_at?: number | null;
+  /** Yurt dışı kontrolünde çözülen IP'ler (JSON dizi) */
+  cf_last_ips?: string | null;
   /** Üst üste başarısız kontrol sayısı ve ilkinin zamanı (ana durum / yurt dışı) */
   fail_count?: number;
   fail_since?: number | null;

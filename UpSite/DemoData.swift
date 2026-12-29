@@ -55,7 +55,7 @@ enum DemoData {
             let down = sites[i].id == "d3" || sites[i].id == "d1"
             sites[i].abroad = .init(status: down ? "down" : "up", since: ms(Date().addingTimeInterval(down ? -3 * 3600 : -40 * 3600)),
                                     code: sites[i].id == "d3" ? 403 : (down ? 503 : 200), error: down ? "http" : nil,
-                                    at: ms(lastTick))
+                                    at: ms(lastTick), ips: [sites[i].id == "d3" ? "198.51.100.40" : "203.0.113.\(10 + i)"])
         }
         if let i = sites.firstIndex(where: { $0.id == "d5" }) { sites[i].muted = true }
         for i in sites.indices where sites[i].isMonitored { sites[i].checkedFrom = "tr" }

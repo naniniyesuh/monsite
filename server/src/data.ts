@@ -86,6 +86,7 @@ export function deletePackageStatements(env: Env, packageId: string) {
     env.DB.prepare("DELETE FROM site_prefs WHERE site_id IN (SELECT id FROM sites WHERE package_id = ?)").bind(packageId),
     env.DB.prepare("DELETE FROM events WHERE site_id IN (SELECT id FROM sites WHERE package_id = ?)").bind(packageId),
     env.DB.prepare("DELETE FROM ip_hits WHERE site_id IN (SELECT id FROM sites WHERE package_id = ?)").bind(packageId),
+    env.DB.prepare("DELETE FROM cf_ip_hits WHERE site_id IN (SELECT id FROM sites WHERE package_id = ?)").bind(packageId),
     env.DB.prepare("DELETE FROM sites WHERE package_id = ?").bind(packageId),
     env.DB.prepare("DELETE FROM runs WHERE package_id = ?").bind(packageId),
     env.DB.prepare("DELETE FROM members WHERE package_id = ?").bind(packageId),
@@ -260,10 +261,10 @@ function parseIps(raw: string | null | undefined): string[] | null {
 }
 
 /** Son `days` günde her IP'nin kaç kontrolde ilk sırada döndüğü (çoktan aza). */
-export async function ipStats(env: Env, siteId: string, nowMs: number, days: number): Promise<{ ip: string; hits: number }[]> {
+export async function ipStats(env: Env, siteId: string, nowMs: number, days: number, table: "ip_hits" | "cf_ip_hits" = "ip_hits"): Promise<{ ip: string; hits: number }[]> {
   const since = Math.floor(nowMs / 86_400_000) - days + 1;
   const r = await env.DB.prepare(
-    "SELECT ip, SUM(hits) AS hits FROM ip_hits WHERE site_id = ? AND day >= ? GROUP BY ip ORDER BY hits DESC, ip LIMIT 8",
+    `SELECT ip, SUM(hits) AS hits FROM ${table} WHERE site_id = ? AND day >= ? GROUP BY ip ORDER BY hits DESC, ip LIMIT 8`,
   ).bind(siteId, since).all<{ ip: string; hits: number }>();
   return r.results.map((x) => ({ ip: x.ip, hits: Number(x.hits) }));
 }
@@ -306,6 +307,7 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
       error: s.cf_status === "down" ? (s.cf_error ?? null) : null,
       at: s.cf_at ?? null,
       failCount: s.cf_status === "down" ? 0 : (s.cf_fail_count ?? 0),
+      ips: s.cf_last_ips ? JSON.parse(s.cf_last_ips) as string[] : null,
     } : null,
     // "Şimdi kontrol et" Türkiye kontrol noktasına iletildi, sonuç birkaç saniye içinde gelir
     checkPending: fromTr && (s.tr_force ?? 0) === 1,

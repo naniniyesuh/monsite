@@ -1047,6 +1047,11 @@ test("yurt dışı bildirimleri: kesinti onayıyla doğrulanır, paket ayarıyla
   assert.equal(st.packages[0].notifyGlobal, false);
   assert.equal(st.probe.globalCountry, "DE");
   assert.equal(st.probe.globalCity, "Frankfurt");
+  // IP'ler iki kontrol noktası için ayrı: Türkiye (ajanın çözümlemesi) ve yurt dışı (Cloudflare DNS)
+  assert.deepEqual(st.sites[0].abroad.ips, ["192.0.2.1"]);
+  const hist = (await call(h, "GET", `/v1/sites/${a.id}/history`, undefined, T("2026-11-19T11:20:20Z"))).json;
+  assert.equal(hist.abroadIps.length, 1);
+  assert.equal(hist.abroadIps[0].ip, "192.0.2.1");
 
   // Türkiye bildirimleri kapatıldı: Türkiye kesintisi bildirilmez
   await call(h, "PATCH", `/v1/packages/${pkg.id}`, { notifyTr: false });

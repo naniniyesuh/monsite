@@ -50,6 +50,8 @@ struct Site: Identifiable, Codable, Hashable {
         var error: String?
         var at: Double?
         var failCount: Int? = nil
+        /// Yurt dışı kontrolünde çözülen IP'ler (2.3.1)
+        var ips: [String]? = nil
         var isDown: Bool { status == "down" }
         var sinceDate: Date? { since.map { Date(timeIntervalSince1970: $0 / 1000) } }
         var checkedAt: Date? { at.map { Date(timeIntervalSince1970: $0 / 1000) } }
@@ -217,6 +219,8 @@ struct SiteHistory: Codable {
     var events: [Event]
     /// Her IP'nin kontrollerde kaç kez ilk sırada döndüğü (çoktan aza). 2.2 öncesi sunucuda yok.
     var ips: [IPHit]? = nil
+    /// Yurt dışı (Cloudflare) kontrolünde dönen IP'ler (2.3.1)
+    var abroadIps: [IPHit]? = nil
 
     var okValues: [Bool?] {
         checks.reversed().map { p in
@@ -243,6 +247,7 @@ struct SiteHistorySummary: Codable, Equatable {
     var bars: [Bool?]
     var events: [SiteHistory.Event]
     var ips: [SiteHistory.IPHit]
+    var abroadIps: [SiteHistory.IPHit] = []
 
     init(_ h: SiteHistory) {
         let v = h.okValues.compactMap { $0 }
@@ -252,10 +257,14 @@ struct SiteHistorySummary: Codable, Equatable {
         bars = Array(h.okValues.suffix(Self.barCount))
         events = h.events
         ips = h.ips ?? []
+        abroadIps = h.abroadIps ?? []
     }
 
     /// IP dağılımı yüzdeleriyle; tek IP varsa boş (gösterilecek bir dağılım yok).
-    var ipShares: [(ip: String, percent: Double)] {
+    var ipShares: [(ip: String, percent: Double)] { Self.shares(ips) }
+    var abroadIpShares: [(ip: String, percent: Double)] { Self.shares(abroadIps) }
+
+    static func shares(_ ips: [SiteHistory.IPHit]) -> [(ip: String, percent: Double)] {
         guard ips.count > 1 else { return [] }
         let all = Double(ips.reduce(0) { $0 + $1.hits })
         guard all > 0 else { return [] }

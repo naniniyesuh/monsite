@@ -121,7 +121,7 @@ async function touchSeen(env: Env, nowMs: number, version: string | null, opts: 
   if (m.get("agent_active") !== "1") {
     st.push(metaSet(env, "agent_active", "1"));
     st.push(env.DB.prepare(
-      "UPDATE sites SET cf_status = status, cf_since = status_since, cf_code = last_code, cf_error = last_error, status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0, fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL WHERE package_id IN (SELECT id FROM packages WHERE vantage_tr = 1)",
+      "UPDATE sites SET cf_status = status, cf_since = status_since, cf_code = last_code, cf_error = last_error, cf_last_ips = last_ips, status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0, fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL WHERE package_id IN (SELECT id FROM packages WHERE vantage_tr = 1)",
     ));
   }
   const wasDown = m.get("agent_alert") === "down";

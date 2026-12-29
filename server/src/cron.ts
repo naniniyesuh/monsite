@@ -19,6 +19,7 @@ export async function scheduled(env: Env, ctx: Ctx, scheduledMs: number, opts: R
       env.DB.prepare("DELETE FROM runs WHERE at_min < ?").bind(runCutoff),
       env.DB.prepare("DELETE FROM events WHERE at < ?").bind(eventCutoff),
       env.DB.prepare("DELETE FROM ip_hits WHERE day < ?").bind(Math.floor(scheduledMs / 86_400_000) - RETENTION_DAYS),
+      env.DB.prepare("DELETE FROM cf_ip_hits WHERE day < ?").bind(Math.floor(scheduledMs / 86_400_000) - RETENTION_DAYS),
     ]);
   }
 

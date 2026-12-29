@@ -193,6 +193,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
         env.DB.prepare(`DELETE FROM runs WHERE package_id IN (${marks})`).bind(...ids),
         env.DB.prepare(`DELETE FROM events WHERE site_id IN (SELECT id FROM sites WHERE package_id IN (${marks}))`).bind(...ids),
         env.DB.prepare(`DELETE FROM ip_hits WHERE site_id IN (SELECT id FROM sites WHERE package_id IN (${marks}))`).bind(...ids),
+        env.DB.prepare(`DELETE FROM cf_ip_hits WHERE site_id IN (SELECT id FROM sites WHERE package_id IN (${marks}))`).bind(...ids),
       ]);
     }
     return json({ ok: true });
@@ -482,6 +483,9 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
             cf_status = 'unknown', cf_since = NULL, cf_code = NULL, cf_error = NULL, cf_at = NULL, fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL WHERE id = ?`).bind(next.url, site.id),
           env.DB.prepare("DELETE FROM events WHERE site_id = ?").bind(site.id),
           env.DB.prepare("DELETE FROM ip_hits WHERE site_id = ?").bind(site.id),
+        env.DB.prepare("DELETE FROM cf_ip_hits WHERE site_id = ?").bind(site.id),
+          env.DB.prepare("DELETE FROM cf_ip_hits WHERE site_id = ?").bind(site.id),
+          env.DB.prepare("UPDATE sites SET cf_last_ips = NULL WHERE id = ?").bind(site.id),
           env.DB.prepare("UPDATE runs SET data = json_remove(data, ?) WHERE package_id = ?").bind(`$."${site.id}"`, site.package_id),
         );
       }
@@ -509,6 +513,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
         env.DB.prepare("DELETE FROM site_prefs WHERE site_id = ?").bind(site.id),
         env.DB.prepare("DELETE FROM events WHERE site_id = ?").bind(site.id),
         env.DB.prepare("DELETE FROM ip_hits WHERE site_id = ?").bind(site.id),
+        env.DB.prepare("DELETE FROM cf_ip_hits WHERE site_id = ?").bind(site.id),
         env.DB.prepare("DELETE FROM sites WHERE id = ?").bind(site.id),
       ]);
       return json({ ok: true });
@@ -539,7 +544,9 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
         .bind(site.id).all()).results;
       // IP dağılımı: her kontrolde dönen ilk IP'nin sayısı
       const ips = await ipStats(env, site.id, now, days);
-      return json({ checks, events, ips });
+      // Yurt dışı (Cloudflare) kontrolünde dönen IP'lerin dağılımı (2.3.1)
+      const abroadIps = await ipStats(env, site.id, now, days, "cf_ip_hits");
+      return json({ checks, events, ips, abroadIps });
     }
   }
 

@@ -62,7 +62,7 @@ struct SiteDetailView: View {
                     .listRowSeparator(.hidden)
 
                 if site.isMonitored, store.turkeyProbe, let pkg = store.package(site.packageId) {
-                    VantageCard(site: site, pkg: pkg, probe: store.probe, offline: store.probeOffline, probeSeen: store.probe?.seen)
+                    VantageCard(site: site, pkg: pkg, probe: store.probe, offline: store.probeOffline, probeSeen: store.probe?.seen, summary: summary)
                         .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -93,7 +93,8 @@ struct SiteDetailView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-                if let ips = site.ips, !ips.isEmpty {
+                // Türkiye kontrol noktası varken IP'ler her kontrol noktasının satırında gösterilir
+                if !(site.isMonitored && store.turkeyProbe), let ips = site.ips, !ips.isEmpty {
                     ResolvedIPCard(ips: ips, shares: summary?.ipShares ?? [])
                         .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                         .listRowBackground(Color.clear)
@@ -317,6 +318,7 @@ private struct VantageCard: View {
     let probe: SiteState.Probe?
     let offline: Bool
     let probeSeen: Date?
+    let summary: SiteHistorySummary?
 
     private var fromTurkey: Bool { site.checkedFrom == "tr" }
 
@@ -325,14 +327,17 @@ private struct VantageCard: View {
             if fromTurkey {
                 row(flag: "🇹🇷", title: Vantage.turkeyName(probe), value: turkeyText, color: turkeyColor,
                     note: offline ? probeSeen.map { L.s("probe.offlineSince", SiteText.relative($0)) } ?? L.s("probe.offline")
-                        : (pkg.notifiesTurkey ? nil : L.s("vantage.notifyOff")))
+                        : (pkg.notifiesTurkey ? nil : L.s("vantage.notifyOff")),
+                    ips: site.ips, shares: summary?.ipShares ?? [])
             } else {
                 row(flag: "🌍", title: Vantage.globalName(probe), value: turkeyText, color: turkeyColor,
-                    note: pkg.notifiesGlobal ? nil : L.s("vantage.notifyOff"))
+                    note: pkg.notifiesGlobal ? nil : L.s("vantage.notifyOff"),
+                    ips: site.ips, shares: summary?.ipShares ?? [])
             }
             if fromTurkey, pkg.usesGlobal {
                 Divider().overlay(Theme.divider)
-                row(flag: "🌍", title: Vantage.globalName(probe), value: abroadText, color: abroadColor, note: abroadNote)
+                row(flag: "🌍", title: Vantage.globalName(probe), value: abroadText, color: abroadColor, note: abroadNote,
+                    ips: site.abroad?.ips, shares: summary?.abroadIpShares ?? [])
             }
         }
         .padding(12)
@@ -342,7 +347,8 @@ private struct VantageCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func row(flag: String, title: String, value: String, color: Color, note: String?) -> some View {
+    private func row(flag: String, title: String, value: String, color: Color, note: String?,
+                     ips: [String]?, shares: [(ip: String, percent: Double)]) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(flag).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -352,6 +358,18 @@ private struct VantageCard: View {
                     Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(color)
                 }
                 if let note { Text(note).font(.caption).foregroundStyle(Theme.text3) }
+                // Bu kontrol noktasında çözülen IP'ler; birden fazla IP döndüyse son 7 günün dağılımı
+                if !shares.isEmpty {
+                    Text(shares.map { "\($0.ip) \(L.percent($0.percent.rounded()))" }.joined(separator: " · "))
+                        .font(.caption.monospacedDigit()).foregroundStyle(Theme.text2)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let ips, !ips.isEmpty {
+                    Text(ips.joined(separator: ", "))
+                        .font(.caption.monospaced()).foregroundStyle(Theme.text2)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                }
             }
         }
     }

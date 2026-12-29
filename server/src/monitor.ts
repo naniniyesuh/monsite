@@ -133,7 +133,8 @@ export async function runAbroad(env: Env, jobs: CheckJob[], opts: RunOptions = {
   if (jobs.length === 0) return 0;
   // Deneme sayısı yurt dışı durumuna göre: yurt dışından zaten erişilemiyorsa tek deneme, değilse iki tam tur
   const asAbroad = jobs.map((j) => ({ ...j, site: { ...j.site, status: j.site.cf_status ?? "unknown" } }));
-  const results = await checkJobs(asAbroad, opts, false);
+  // IP'ler Cloudflare'in çözümlemesiyle (Türkiye'dekinden farklı olabilir: GSLB)
+  const results = await checkJobs(asAbroad, opts, true);
   await applyAbroad(env, jobs, results, opts.nowMs ?? Date.now(), opts);
   return jobs.length;
 }
@@ -145,9 +146,17 @@ export async function runAbroad(env: Env, jobs: CheckJob[], opts: RunOptions = {
 export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResult[], nowMs: number, opts: RunOptions = {}): Promise<Transition[]> {
   const st: D1Statement[] = [];
   let transitions: Transition[] = [];
+  const day = Math.floor(nowMs / 86_400_000);
   jobs.forEach((job, i) => {
     const r = results[i];
     const from = job.site.cf_status ?? "unknown";
+    if (r.ips && r.ips.length) {
+      st.push(env.DB.prepare(
+        "INSERT INTO cf_ip_hits (site_id, day, ip, hits) VALUES (?, ?, ?, 1) ON CONFLICT(site_id, day, ip) DO UPDATE SET hits = hits + 1",
+      ).bind(job.site.id, day, r.ips[0]));
+      const ipsJson = JSON.stringify(r.ips);
+      if (ipsJson !== job.site.cf_last_ips) st.push(env.DB.prepare("UPDATE sites SET cf_last_ips = ? WHERE id = ?").bind(ipsJson, job.site.id));
+    }
     const d = decide(from, job.site.cf_fail_count ?? 0, job.site.cf_fail_since ?? null, r.ok, confirmChecks(job.pkg), nowMs);
     if (d.to) {
       st.push(env.DB.prepare("UPDATE sites SET cf_status = ?, cf_since = ?, cf_code = ?, cf_error = ?, cf_at = ?, cf_fail_count = ?, cf_fail_since = ? WHERE id = ? AND cf_status = ?")
