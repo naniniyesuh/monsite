@@ -758,14 +758,14 @@ test("Türkiye kontrol noktası: geçiş, sahiplenme, ana durum, yurt dışı bi
   assert.deepEqual(j4.jobs.map((j: any) => j.id), [geo.id]);
   await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: false, code: 502, attempts: 6 }] }, "2026-11-19T11:20:20Z");
   assert.equal(h.pushes.length, 2);
-  assert.equal(h.pushes[1].body.aps.alert.title, "Kurum erişilemiyor");
+  assert.equal(h.pushes[1].body.aps.alert.title, "Kurum erişilemiyor (İstanbul)");
   assert.equal(h.pushes[1].body.aps.alert.body, "HTTP 502 · 14:20 kontrolünde, 6 denemede yanıt alınamadı.");
   assert.equal((await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:20:40Z")).json.jobs.length, 0, "30 sn dolmadı");
   const j5 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:20:51Z")).json;
   assert.deepEqual(j5.jobs.map((j: any) => [j.id, j.retries, j.rounds]), [[geo.id, 0, 1]]);
   await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: true, code: 200, attempts: 1 }] }, "2026-11-19T11:20:55Z");
   assert.equal(h.pushes.length, 3);
-  assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir");
+  assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir (İstanbul)");
 
   // Şimdi kontrol et: ajana iletilir
   const chk = (await call(h, "POST", `/v1/sites/${shop.id}/check`, {}, T("2026-11-19T11:22:00Z"))).json;
@@ -987,8 +987,8 @@ test("yurt dışı bildirimleri: iki turla doğrulanır, paket ayarıyla herkes 
   await tick(h, "2026-11-19T11:15:00Z");
   assert.equal(h.probes.filter((p) => p.host === "a.example.com").length, 6);
   assert.equal(h.pushes.length, 1);
-  assert.equal(h.pushes[0].body.aps.alert.title, "Kurum yurt dışından erişilemiyor");
-  assert.equal(h.pushes[0].body.aps.alert.body, "HTTP 403 · 14:15, Frankfurt kontrolünde, 6 denemede yanıt alınamadı.");
+  assert.equal(h.pushes[0].body.aps.alert.title, "Kurum erişilemiyor (Frankfurt)");
+  assert.equal(h.pushes[0].body.aps.alert.body, "HTTP 403 · 14:15 kontrolünde, 6 denemede yanıt alınamadı.");
   assert.equal(h.pushes[0].body.kind, "abroad-down");
   // Erişilemezken her dakika tek denemeyle bakılır; tekrar bildirim yok
   h.probes = [];
@@ -998,8 +998,8 @@ test("yurt dışı bildirimleri: iki turla doğrulanır, paket ayarıyla herkes 
   h.siteStatus.set("a.example.com", 200);
   await tick(h, "2026-11-19T11:17:00Z");
   assert.equal(h.pushes.length, 2);
-  assert.equal(h.pushes[1].body.aps.alert.title, "Kurum yurt dışından tekrar erişilebilir");
-  assert.equal(h.pushes[1].body.aps.alert.body, "Frankfurt · Kesinti 2 dakika sürdü.");
+  assert.equal(h.pushes[1].body.aps.alert.title, "Kurum tekrar erişilebilir (Frankfurt)");
+  assert.equal(h.pushes[1].body.aps.alert.body, "Kesinti 2 dakika sürdü.");
 
   // Yurt dışı bildirimleri paket ayarıyla kapatıldı (herkes için)
   const off = (await call(h, "PATCH", `/v1/packages/${pkg.id}`, { notifyGlobal: false })).json;
@@ -1025,5 +1025,5 @@ test("yurt dışı bildirimleri: iki turla doğrulanır, paket ayarıyla herkes 
   await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:26:01Z");
   await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: true, code: 200 }] }, "2026-11-19T11:26:05Z");
   assert.equal(h.pushes.length, 3);
-  assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir");
+  assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir (İstanbul)");
 });

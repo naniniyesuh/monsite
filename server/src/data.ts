@@ -244,6 +244,8 @@ export function probeJson(p: ProbeState, nowMs: number) {
     globalColo: p.globalColo,
     globalCountry: coloInfo(p.globalColo, p.globalCountry).cc,
     globalCity: coloInfo(p.globalColo, p.globalCountry).city,
+    // Türkiye kontrol noktasının şehri
+    trCity: "İstanbul",
   };
 }
 

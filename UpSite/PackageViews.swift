@@ -682,7 +682,7 @@ struct VantageSection: View {
 
     var body: some View {
         Section {
-            vantage(flag: "🇹🇷", name: Vantage.turkeyName, checks: pkg.usesTurkey, notifies: pkg.notifiesTurkey, lastOn: pkg.usesTurkey && !pkg.usesGlobal,
+            vantage(flag: "🇹🇷", name: Vantage.turkeyName(store.probe), checks: pkg.usesTurkey, notifies: pkg.notifiesTurkey, lastOn: pkg.usesTurkey && !pkg.usesGlobal,
                     setCheck: { on in try await store.setVantages(pkg, turkey: on, global: pkg.usesGlobal) },
                     setNotify: { on in try await store.setVantageNotify(pkg, turkey: on, global: pkg.notifiesGlobal) })
             vantage(flag: "🌍", name: Vantage.globalName(store.probe), checks: pkg.usesGlobal, notifies: pkg.notifiesGlobal, lastOn: pkg.usesGlobal && !pkg.usesTurkey,

@@ -302,7 +302,7 @@ private struct VantageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if fromTurkey {
-                row(flag: "🇹🇷", title: Vantage.turkeyName, value: turkeyText, color: turkeyColor,
+                row(flag: "🇹🇷", title: Vantage.turkeyName(probe), value: turkeyText, color: turkeyColor,
                     note: offline ? probeSeen.map { L.s("probe.offlineSince", SiteText.relative($0)) } ?? L.s("probe.offline")
                         : (pkg.notifiesTurkey ? nil : L.s("vantage.notifyOff")))
             } else {

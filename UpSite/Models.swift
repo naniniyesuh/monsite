@@ -113,6 +113,7 @@ struct SiteState: Codable {
         var globalColo: String? = nil
         var globalCountry: String? = nil
         var globalCity: String? = nil
+        var trCity: String? = nil
         var isTurkey: Bool { mode == "tr" }
         var seen: Date? { seenAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
     }
@@ -346,8 +347,11 @@ enum Vantage {
         return L.locale.localizedString(forRegionCode: code)
     }
 
-    /// "Türkiye"
-    static var turkeyName: String { country("TR") ?? "Türkiye" }
+    /// "Türkiye (İstanbul)"
+    static func turkeyName(_ probe: SiteState.Probe?) -> String {
+        let c = country("TR") ?? "Türkiye"
+        return probe?.trCity.map { "\(c) (\(L.current == .tr ? $0 : $0.replacingOccurrences(of: "İ", with: "I")))" } ?? c
+    }
 
     /// "Almanya (Frankfurt)"; bilinmiyorsa "Yurt dışı"
     static func globalName(_ probe: SiteState.Probe?) -> String {

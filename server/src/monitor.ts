@@ -2,7 +2,7 @@
 
 import { checkWithRetries, resolveIps } from "./check.ts";
 import { pushResultText, sendPushAnyEnv, type PushConfig } from "./apns.ts";
-import { abroadDownMessage, abroadUpMessage, downMessage, inQuietHours, langOf, upMessage } from "./messages.ts";
+import { downMessage, inQuietHours, langOf, trPlace, upMessage } from "./messages.ts";
 import { recipientsFor, type Recipient } from "./data.ts";
 import { coloInfo } from "./colo.ts";
 import type { CheckJob, CheckResult, D1Statement, Env, PackageRow, SiteRow } from "./types.ts";
@@ -145,14 +145,12 @@ export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResu
   transitions = transitions.filter((t) => won.has(t.site.id));
   const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs) && (t.pkg.notify_global ?? 1) === 1);
   if (notifiable.length) {
-    const m = await env.DB.prepare("SELECT key, value FROM meta WHERE key IN ('cf_colo', 'cf_loc')").all<{ key: string; value: string }>();
-    const colo = m.results.find((x) => x.key === "cf_colo")?.value ?? null;
-    const city = coloInfo(colo).city;
+    const city = await globalCity(env);
     await sendTransitionPushes(env, notifiable, nowMs, opts.fetchFn ?? fetch, (t, d) => {
       const lang = langOf(d.lang);
       return t.to === "down"
-        ? abroadDownMessage(t.site.name, city, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang)
-        : abroadUpMessage(t.site.name, city, t.site.status_since, nowMs, lang);
+        ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang, city)
+        : upMessage(t.site.name, t.site.status_since, nowMs, lang, city);
     }, "abroad-");
   }
   return transitions;
@@ -230,15 +228,31 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
   // Bakımdaki paketlerin ve bu kontrol noktasının bildirimleri kapatılmış paketlerin geçişleri kaydedilir ama bildirilmez.
   const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs)
     && (source === "tr" ? (t.pkg.notify_tr ?? 1) : (t.pkg.notify_global ?? 1)) === 1);
+  // Türkiye kontrol noktası bağlıyken başlıkta kontrolün yapıldığı şehir yazar: "X erişilemiyor (İstanbul)" /
+  // "(Amsterdam)". Ajan yokken (yalnızca Cloudflare) şehir yazılmaz; eski bildirimlerle aynı.
+  const cfCity = notifiable.length && source === "cf" && (await probeActive(env)) ? await globalCity(env) : null;
   await sendTransitionPushes(env, notifiable, nowMs, fetchFn, (t, d) => {
     const lang = langOf(d.lang);
+    const place = source === "tr" ? trPlace(lang) : cfCity;
     return t.to === "down"
-      ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang)
-      : upMessage(t.site.name, t.site.status_since, nowMs, lang);
+      ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang, place)
+      : upMessage(t.site.name, t.site.status_since, nowMs, lang, place);
   }, "");
   return transitions;
 }
 
+
+/** Cloudflare kontrollerinin yapıldığı şehir (ör. Amsterdam) */
+async function globalCity(env: Env): Promise<string | null> {
+  const r = await env.DB.prepare("SELECT value FROM meta WHERE key = 'cf_colo'").first<{ value: string }>();
+  return coloInfo(r?.value).city;
+}
+
+async function probeActive(env: Env): Promise<boolean> {
+  if (!(env.AGENT_TOKEN_SHA256 ?? "").trim()) return false;
+  const r = await env.DB.prepare("SELECT value FROM meta WHERE key = 'agent_active'").first<{ value: string }>();
+  return r?.value === "1";
+}
 
 /** Geçişleri, sessize almamış ve tercihi uyan üyelere bildirir. */
 export async function sendTransitionPushes(env: Env, transitions: Transition[], nowMs: number, fetchFn: RunOptions["fetchFn"],

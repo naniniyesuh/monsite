@@ -59,39 +59,29 @@ function reason(code: number | null, error: string | null, lang: Lang): string {
   return map[error ?? "connect"] ?? map.connect;
 }
 
-export function downMessage(name: string, code: number | null, error: string | null, attempts: number, atMs: number, tz: string, lang: Lang) {
+/** place: kontrolün yapıldığı şehir ("İstanbul", "Amsterdam"); başlığa parantez içinde eklenir. */
+export function downMessage(name: string, code: number | null, error: string | null, attempts: number, atMs: number, tz: string, lang: Lang, place: string | null = null) {
   const t = localTime(atMs, tz);
   const r = reason(code, error, lang);
+  const p = place ? ` (${place})` : "";
   if (lang === "tr") {
-    return { title: `${name} erişilemiyor`, body: `${r} · ${t} kontrolünde${attempts > 1 ? `, ${attempts} denemede yanıt alınamadı` : ""}.` };
+    return { title: `${name} erişilemiyor${p}`, body: `${r} · ${t} kontrolünde${attempts > 1 ? `, ${attempts} denemede yanıt alınamadı` : ""}.` };
   }
-  return { title: `${name} is down`, body: `${r} · ${t} check${attempts > 1 ? `, no response after ${attempts} attempts` : ""}.` };
+  return { title: `${name} is down${p}`, body: `${r} · ${t} check${attempts > 1 ? `, no response after ${attempts} attempts` : ""}.` };
 }
 
-export function upMessage(name: string, downSinceMs: number | null, atMs: number, lang: Lang) {
+export function upMessage(name: string, downSinceMs: number | null, atMs: number, lang: Lang, place: string | null = null) {
   const dur = downSinceMs ? formatDuration(atMs - downSinceMs, lang) : null;
+  const p = place ? ` (${place})` : "";
   if (lang === "tr") {
-    return { title: `${name} tekrar erişilebilir`, body: dur ? `Kesinti ${dur} sürdü.` : "Site yeniden yanıt veriyor." };
+    return { title: `${name} tekrar erişilebilir${p}`, body: dur ? `Kesinti ${dur} sürdü.` : "Site yeniden yanıt veriyor." };
   }
-  return { title: `${name} is back up`, body: dur ? `Downtime lasted ${dur}.` : "The site is responding again." };
+  return { title: `${name} is back up${p}`, body: dur ? `Downtime lasted ${dur}.` : "The site is responding again." };
 }
 
-/** Yurt dışı (Cloudflare) kontrol noktasından erişilemiyor / tekrar erişilebilir */
-export function abroadDownMessage(name: string, city: string | null, code: number | null, error: string | null, attempts: number, atMs: number, tz: string, lang: Lang) {
-  const t = localTime(atMs, tz);
-  const r = reason(code, error, lang);
-  if (lang === "tr") {
-    return { title: `${name} yurt dışından erişilemiyor`, body: `${r} · ${t}${city ? `, ${city}` : ""} kontrolünde${attempts > 1 ? `, ${attempts} denemede yanıt alınamadı` : ""}.` };
-  }
-  return { title: `${name} is unreachable from abroad`, body: `${r} · ${t}${city ? ` ${city}` : ""} check${attempts > 1 ? `, no response after ${attempts} attempts` : ""}.` };
-}
-
-export function abroadUpMessage(name: string, city: string | null, downSinceMs: number | null, atMs: number, lang: Lang) {
-  const dur = downSinceMs ? formatDuration(atMs - downSinceMs, lang) : null;
-  if (lang === "tr") {
-    return { title: `${name} yurt dışından tekrar erişilebilir`, body: `${city ? `${city} · ` : ""}${dur ? `Kesinti ${dur} sürdü.` : "Site yeniden yanıt veriyor."}` };
-  }
-  return { title: `${name} is reachable from abroad again`, body: `${city ? `${city} · ` : ""}${dur ? `Downtime lasted ${dur}.` : "The site is responding again."}` };
+/** Türkiye kontrol noktasının şehri (VPS İstanbul'da) */
+export function trPlace(lang: Lang): string {
+  return lang === "tr" ? "İstanbul" : "Istanbul";
 }
 
 export function testMessage(lang: Lang) {
