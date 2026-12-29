@@ -185,6 +185,44 @@ New in 2.3: The Certificates tab checks each domain's TLS certificate and whethe
 
 ---
 
+## 1g. Sürüm 2.3.1 (10)
+
+Küçük güncelleme: hata düzeltmeleri ve kullanım kolaylıkları. Yeni izin yok, gizlilik etiketi değişmez (yeni veri türü
+toplanmıyor), hesap/ödeme yok. Sunucu ve Türkiye kontrol noktası (VPS ajanı) sürümden önce yayında; eski sürümlerle uyumlu.
+
+**Bu sürümdeki yenilikler**
+```
+• Türkiye ve yurt dışından kontrol: siteler artık Türkiye'den de kontrol ediliyor. Site ayrıntısında iki sonuç ayrı görünür; bildirimler Türkiye sonucuna göre gelir. Paket ayarlarından istediğiniz kontrol noktasını kapatabilirsiniz.
+• Bakım modu: planlı çalışmalarda paketteki herkes için bildirimleri durdurun, yanlış alarm almayın.
+• Sessize alma: bir siteyi ya da paketi yalnızca bu telefonda sessize alın; izleme sürer.
+• Site adresini düzenleyebilirsiniz.
+• Sertifikalar: paketteki tüm siteleri tek dokunuşla kontrol edin; paket raporunu CSV ya da PDF olarak paylaşın.
+• Dosyadan eklemede yol içeren adresler korunur; dosya biçimi ve örnek dosya uygulamada.
+```
+
+**What's New**
+```
+• Checks from Turkey and abroad: sites are now also checked from Turkey. Site details show both results; notifications follow the Turkey result. You can turn either checkpoint off in package settings.
+• Maintenance mode: pause notifications for everyone in a package during planned work, with no false alarms.
+• Mute: mute a site or package on this phone only; monitoring continues.
+• You can now edit a site's address.
+• Certificates: check every site in a package with one tap and share a package report as CSV or PDF.
+• Bulk import keeps addresses with paths; the file format and a sample file are in the app.
+```
+
+**İnceleme notunun başına**
+```
+VERSION 2.3.1 IS A SMALL UPDATE: bug fixes and usability improvements. No new permissions, no new data collected (privacy label unchanged), no accounts, no payments, no features hidden or enabled remotely. Everything below is visible to you during review:
+1) Site details now show two results: "Turkey" (checked by our own small server in Istanbul) and the location of our Cloudflare check (e.g. "Germany (Frankfurt)"). Some sites only accept visitors from Turkey, so they looked down from Cloudflare. Notifications follow the Turkey result. Package page > Checkpoints lets the user turn either one off.
+2) Package page > Notifications: "Maintenance mode" (pauses notifications for all members of the package) and "Mute on this phone". Swipe a site to mute it.
+3) Edit (site details, top right) now allows correcting the site address.
+4) Certificates tab: the ↻ button in a package header checks all of its sites; the report button opens a package report that can be shared as CSV or PDF.
+5) Bulk import keeps full addresses when a path is given; package page > "File format and limits" explains the format and shares a sample file.
+6) The optional update reminder (2.2+) is unchanged: it can always be dismissed and never blocks the app.
+```
+
+---
+
 ## 2. Mağaza metinleri
 
 ### Türkçe
