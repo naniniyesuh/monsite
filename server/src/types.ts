@@ -124,6 +124,11 @@ export interface SiteRow {
   cf_code?: number | null;
   cf_error?: string | null;
   cf_at?: number | null;
+  /** Üst üste başarısız kontrol sayısı ve ilkinin zamanı (ana durum / yurt dışı) */
+  fail_count?: number;
+  fail_since?: number | null;
+  cf_fail_count?: number;
+  cf_fail_since?: number | null;
   created_at: number;
 }
 
@@ -145,4 +150,6 @@ export interface CheckResult {
   ips?: string[] | null;
   /** Yanıt süresi (ms), varsa */
   ms?: number | null;
+  /** Kesinti ilanında: üst üste başarısız kontrollerin ilki (ms) */
+  firstFailAt?: number | null;
 }

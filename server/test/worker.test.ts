@@ -100,6 +100,13 @@ interface Harness {
   waits: Promise<unknown>[];
   apnsStatus: { code: number; reason?: string };
   apnsByHost?: Record<string, { code: number; reason?: string }>;
+  /** Eski testler için: true değilse kontrol/ajan çağrılarından önce paketlerin onay sayısı 1'e indirilir
+   *  (ilk başarısız kontrolde kesinti). Kesinti onayı testleri bunu true yapar. */
+  realConfirm?: boolean;
+}
+
+function fastConfirm(h: Harness) {
+  if (!h.realConfirm) h.db.db.prepare("UPDATE packages SET retries = 1 WHERE retries = 5").run();
 }
 
 async function harness(): Promise<Harness> {
@@ -149,12 +156,14 @@ async function call(h: Harness, method: string, path: string, body?: unknown, no
     method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
   });
   const ctx = { waitUntil: (p: Promise<unknown>) => { h.waits.push(p); } };
+  if (!path.startsWith("/v1/packages") || method !== "POST") fastConfirm(h);
   const res = await handle(h.env, req, ctx, { fetchFn: h.fetchFn, retryWaitMs: 0, nowMs });
   await Promise.all(h.waits.splice(0));
   return { status: res.status, json: await res.json() as any };
 }
 
 async function tick(h: Harness, iso: string) {
+  fastConfirm(h);
   const ctx = { waitUntil: (p: Promise<unknown>) => { h.waits.push(p); } };
   const r = await scheduled(h.env, ctx, T(iso), { fetchFn: h.fetchFn, retryWaitMs: 0 });
   await Promise.all(h.waits.splice(0));
@@ -199,7 +208,8 @@ test("kesinti ve düzelme: bildirimler, olaylar ve geçmiş", async () => {
   assert.equal(p.headers["apns-push-type"], "alert");
   assert.match(p.headers.authorization, /^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
   assert.equal(p.body.aps.alert.title, "Mağaza erişilemiyor");
-  assert.equal(p.body.aps.alert.body, "HTTP 503 · 14:15 kontrolünde, 6 denemede yanıt alınamadı.");
+  // Tekrar deneme 2: ilk kontrol şüpheli, 30 sn sonraki ikinci kontrol de başarısız → kesinti
+  assert.equal(p.body.aps.alert.body, "HTTP 503 · 14:15 itibarıyla 2 kontrolde yanıt alınamadı.");
   assert.equal(p.body.aps.sound, "default");
   assert.equal(p.body.siteId, site.id);
 
@@ -237,7 +247,7 @@ test("zaman aşımı, sessiz saat, İngilizce ve geçersiz jeton", async () => {
   const p = h.pushes[0];
   assert.equal(p.host, "api.push.apple.com");
   assert.equal(p.body.aps.alert.title, "api.example.com is down");
-  assert.equal(p.body.aps.alert.body, "Timed out · 14:30 check, no response after 2 attempts.", "tekrar deneme 0 olsa da iki tur yapılır");
+  assert.equal(p.body.aps.alert.body, "Timed out · no response at the 14:30 check.", "tekrar deneme 0 → en az 1: ilk başarısız kontrolde kesinti");
   assert.equal(p.body.aps["interruption-level"], "passive");
   assert.equal(p.body.aps.sound, undefined);
   const dev = h.db.db.prepare("SELECT apns_token FROM devices").get() as { apns_token: string | null };
@@ -270,8 +280,8 @@ test("gruplara bölme ve kendini çağırma", async () => {
   const before = h.db.count("runs");
   const r = await tick(h, "2026-11-19T11:15:00Z");
   assert.equal(r.due, 25);
-  assert.equal(r.batches, 5, "denemeler 2 iken site başı maliyet 8 (2 tur × 3 deneme + DNS + bildirim) → 5'erli gruplar");
-  assert.equal(selfCalls, 5);
+  assert.equal(r.batches, 2, "her kontrol tek deneme: site başı maliyet 3 (deneme + DNS + bildirim) → 13'erli gruplar");
+  assert.equal(selfCalls, 2);
   assert.equal(h.db.count("runs") - before, 1, "aynı dakikadaki gruplar tek satırda birleşir");
   const st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:16:00Z"))).json;
   assert.ok(st.sites.every((s: any) => s.lastCheckAt === T("2026-11-19T11:15:00Z")));
@@ -282,10 +292,10 @@ test("gruplara bölme ve kendini çağırma", async () => {
 
 test("makeBatches maliyet hesabı", () => {
   const job = (retries: number, members = 1) => ({ site: { id: "x" }, pkg: { retries }, members }) as unknown as CheckJob;
-  assert.equal(makeBatches(Array.from({ length: 45 }, () => job(0))).length, 5);
+  assert.equal(makeBatches(Array.from({ length: 45 }, () => job(0))).length, 4);
   const down = { site: { id: "x", status: "down" }, pkg: { retries: 3 }, members: 1 } as unknown as CheckJob;
-  assert.equal(makeBatches(Array.from({ length: 13 }, () => down)).length, 1, "kesintideki sitede tekrar deneme yok");
-  assert.equal(makeBatches(Array.from({ length: 10 }, () => job(3))).length, 3);
+  assert.equal(makeBatches(Array.from({ length: 13 }, () => down)).length, 1);
+  assert.equal(makeBatches(Array.from({ length: 10 }, () => job(5))).length, 1, "onay sayısı maliyeti artırmaz: her kontrol tek deneme");
   assert.equal(makeBatches(Array.from({ length: 4 }, () => job(2, 20))).length, 4, "kalabalık pakette her site kendi grubunda");
 });
 
@@ -300,9 +310,15 @@ test("şimdi kontrol et, test bildirimi, geçmişi ve verileri silme", async () 
   assert.equal(h.pushes.at(-1)?.body.aps.alert.title, "UpSite test bildirimi");
 
   h.siteStatus.set("c.example.com", 500);
-  const now = await call(h, "POST", `/v1/sites/${site.id}/check`, undefined, T("2026-11-19T11:20:00Z"));
+  // Tekrar deneme 2: ilk başarısız kontrol "şüpheli", ikincisi kesinti
+  const first = await call(h, "POST", `/v1/sites/${site.id}/check`, undefined, T("2026-11-19T11:20:00Z"));
+  assert.equal(first.json.status, "up");
+  assert.equal(first.json.failCount, 1);
+  assert.equal(first.json.nextCheckAt, T("2026-11-19T11:20:30Z"));
+  const now = await call(h, "POST", `/v1/sites/${site.id}/check`, undefined, T("2026-11-19T11:20:30Z"));
   assert.equal(now.json.status, "down");
   assert.equal(now.json.lastCode, 500);
+  assert.equal(now.json.failCount, 0);
 
   assert.equal((await call(h, "DELETE", "/v1/history")).status, 200);
   assert.equal(h.db.count("runs"), 0);
@@ -396,7 +412,7 @@ test("paket: oluştur, anahtarla katıl, ortak kontrol, kişisel bildirim tercih
 
   // Paket ayarları ortak: tekrar deneme sayısı
   const patched = (await call(h, "PATCH", `/v1/packages/${pkg.id}`, { retries: 0, timeoutS: 99, name: "Web ekibi" }, undefined, AUTH2)).json;
-  assert.equal(patched.retries, 0);
+  assert.equal(patched.retries, 1, "en az 1 kontrol");
   assert.equal(patched.timeoutS, 30);
   assert.equal(patched.name, "Web ekibi");
 
@@ -458,8 +474,8 @@ test("geçiş 0003: mevcut siteler kişisel pakete taşınır, geçmiş ve terci
   db.migrate((f) => f >= "0003");
   const pk = db.db.prepare("SELECT id, name, owner_id, retries, timeout_s, length(join_key) AS kl FROM packages ORDER BY id").all() as any[];
   assert.deepEqual(pk.map((p) => [p.id, p.name, p.owner_id, p.retries, p.timeout_s, p.kl]), [
-    ["p-d1", "Sitelerim", "d1", 1, 20, 12], ["p-d2", "My sites", "d2", 2, 15, 12],
-  ], "sitesi olmayan d3 için paket yok");
+    ["p-d1", "Sitelerim", "d1", 5, 20, 12], ["p-d2", "My sites", "d2", 5, 15, 12],
+  ], "sitesi olmayan d3 için paket yok (0009: tekrar deneme en az 5)");
   assert.equal(db.count("members"), 2);
   assert.deepEqual((db.db.prepare("SELECT package_id FROM sites ORDER BY id").all() as any[]).map((r) => r.package_id), ["p-d1", "p-d1", "p-d2"]);
   assert.deepEqual(db.db.prepare("SELECT site_id, notify_down, notify_up FROM site_prefs").all().map((r: any) => ({ ...r })), [{ site_id: "s1", notify_down: 1, notify_up: 0 }]);
@@ -496,72 +512,83 @@ test("çözülen IP ve GSLB dağılımı", async () => {
   assert.equal(h.db.count("ip_hits"), 0, "site silinince IP sayaçları da silinir");
 });
 
-test("kesintide 30 saniyede bir kontrol, tek bildirim", async () => {
+test("kesinti onayı: 5 kontrol 30 sn arayla (≈2 dk), tek bildirim; kesintide 30 sn'de bir", async () => {
   const h = await harness();
+  h.realConfirm = true;
   await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
-  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), lang: "tr", tz: "Europe/Istanbul", retries: 2 });
-  const site = (await call(h, "POST", "/v1/sites", { url: "slow.example.com", name: "Saatlik", intervalMin: 60 })).json;
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), lang: "tr", tz: "Europe/Istanbul" });
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "P" })).json;
+  assert.equal(pkg.retries, 5, "varsayılan 5 kontrol");
+  const site = (await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "slow.example.com", name: "Saatlik", intervalMin: 60 })).json;
 
   h.siteStatus.set("slow.example.com", 502);
   h.probes = [];
   const r1 = await tick(h, "2026-11-19T12:00:00Z");
   assert.equal(r1.due, 1);
-  assert.equal(h.probes.length, 2 * 3 + 1, "kesinti iki tam turla (2 × 3 deneme) doğrulandı, 30 sn sonra tek deneme");
-  assert.equal(h.pushes.length, 1, "kesinti bildirimi bir kez");
+  assert.equal(h.probes.length, 2, "dakika başı + 30. saniye, her biri tek deneme");
+  assert.equal(h.pushes.length, 0, "henüz şüpheli");
+  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T12:00:40Z"))).json;
+  assert.equal(st.sites[0].status, "up");
+  assert.equal(st.sites[0].failCount, 2);
+  assert.equal(st.sites[0].failSince, T("2026-11-19T12:00:00Z"));
+  assert.equal(st.sites[0].nextCheckAt, T("2026-11-19T12:01:00Z"), "şüpheli: 30 sn içinde yeniden");
 
-  // Sıklık 1 saat olsa da kesinti sürerken her dakika (ve 30. saniyede) bakılır, bildirim tekrarlanmaz.
+  // Sıklık 1 saat olsa da şüpheliyken her 30 sn'de bakılır: 3. ve 4. kontrol
+  await tick(h, "2026-11-19T12:01:00Z");
+  assert.equal(h.pushes.length, 0);
+  // 5. kontrol (12:02) başarısız → kesinti, tek bildirim
   h.probes = [];
-  const r2 = await tick(h, "2026-11-19T12:01:00Z");
-  assert.equal(r2.due, 1);
-  assert.equal(h.probes.length, 2, "dakika başı + 30. saniye, tekrar deneme yok");
+  await tick(h, "2026-11-19T12:02:00Z");
   assert.equal(h.pushes.length, 1);
+  assert.equal(h.pushes[0].body.aps.alert.title, "Saatlik erişilemiyor");
+  assert.equal(h.pushes[0].body.aps.alert.body, "HTTP 502 · 15:00–15:02 arası 5 kontrolde yanıt alınamadı.");
+  const ev1 = h.db.db.prepare("SELECT at, kind FROM events").all() as { at: number; kind: string }[];
+  assert.deepEqual(ev1.map((e) => [e.kind, e.at]), [["down", T("2026-11-19T12:02:00Z")]]);
+  assert.equal(h.probes.length, 2, "kesintide de dakika başı + 30. saniye");
+  assert.equal(h.pushes.length, 1, "kesinti sürerken tekrar bildirim yok");
 
-  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T12:01:40Z"))).json;
-  assert.equal(st.sites[0].nextCheckAt, T("2026-11-19T12:02:00Z"), "kesintide sonraki kontrol 30 sn içinde");
-
-  // 12:02'de hâlâ kapalı, 30. saniyede düzeliyor: düzelme 12:02:30'da yakalanır.
+  // 12:03 dakika başı hâlâ kapalı, 30. saniyede düzeliyor
   let calls = 0;
   const base = h.fetchFn;
-  // Dakika başı yoklaması 502 döner, ardından site düzelir; 30. saniye yoklaması 200 alır.
   h.fetchFn = async (input, init) => {
     const res = await base(input, init);
     if (new URL(input).hostname === "slow.example.com" && ++calls === 1) h.siteStatus.set("slow.example.com", 200);
     return res;
   };
-  await tick(h, "2026-11-19T12:02:00Z");
+  await tick(h, "2026-11-19T12:03:00Z");
   assert.equal(h.pushes.length, 2);
   assert.equal(h.pushes[1].body.aps.alert.title, "Saatlik tekrar erişilebilir");
-  const ev = h.db.db.prepare("SELECT at, kind FROM events ORDER BY at").all() as { at: number; kind: string }[];
-  assert.deepEqual(ev.map((e) => [e.kind, e.at]), [["down", T("2026-11-19T12:00:00Z")], ["up", T("2026-11-19T12:02:30Z")]]);
+  assert.equal(h.pushes[1].body.aps.alert.body, "Kesinti 2 dakika sürdü.");
 
-  // Düzeldikten sonra normal sıklığa döner.
+  // Düzeldikten sonra normal sıklığa döner, sayaç sıfırlandı
   h.fetchFn = base;
-  assert.equal((await tick(h, "2026-11-19T12:03:00Z")).due, 0);
-  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T12:03:10Z"))).json;
+  assert.equal((await tick(h, "2026-11-19T12:04:00Z")).due, 0);
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T12:04:10Z"))).json;
+  assert.equal(st.sites[0].failCount, 0);
   assert.equal(st.sites[0].nextCheckAt, T("2026-11-19T13:00:00Z"));
   assert.equal(site.intervalMin, 60);
 });
 
-test("tek turluk aksama bildirim üretmez: ikinci tur başarılıysa site açık sayılır", async () => {
+test("kısa aksama bildirim üretmez: onaydan önce başarılı kontrol şüpheyi kaldırır", async () => {
   const h = await harness();
+  h.realConfirm = true;
   await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
-  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), retries: 2 });
-  await call(h, "POST", "/v1/sites", { url: "blip.example.com", intervalMin: 15 });
-  const base = h.fetchFn;
-  let n = 0;
-  h.fetchFn = async (input, init) => {
-    if (new URL(input).hostname === "blip.example.com") {
-      n += 1;
-      h.siteStatus.set("blip.example.com", n <= 3 ? 503 : 200); // ilk tur (3 deneme) başarısız, ikinci tur başarılı
-    }
-    return base(input, init);
-  };
+  await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32) });
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "P" })).json;
+  await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "blip.example.com", intervalMin: 15 });
+  h.siteStatus.set("blip.example.com", 503);
   await tick(h, "2026-11-19T11:15:00Z");
-  assert.equal(n, 4, "ikinci turun ilk denemesi başarılı");
+  await tick(h, "2026-11-19T11:16:00Z");
+  let st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:16:40Z"))).json;
+  assert.equal(st.sites[0].failCount, 4);
+  h.siteStatus.set("blip.example.com", 200);
+  await tick(h, "2026-11-19T11:17:00Z");
   assert.equal(h.pushes.length, 0);
   assert.equal(h.db.count("events"), 0);
-  const st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:16:00Z"))).json;
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:17:40Z"))).json;
   assert.equal(st.sites[0].status, "up");
+  assert.equal(st.sites[0].failCount, 0);
+  assert.equal(st.sites[0].nextCheckAt, T("2026-11-19T11:30:00Z"));
 });
 
 test("uzun süren kontrol bir sonraki dakikayla çakışırsa tek bildirim", async () => {
@@ -710,7 +737,7 @@ test("Türkiye kontrol noktası: geçiş, sahiplenme, ana durum, yurt dışı bi
   // İlk bağlantı: ana durum Türkiye'ye geçer, durumlar sıfırlanır, Cloudflare durumu yurt dışına taşınır
   const j1 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:11:00Z")).json;
   assert.deepEqual(j1.jobs.map((j: any) => j.url).sort(), ["https://geo.example.com/", "https://shop.example.com/"]);
-  assert.deepEqual(j1.jobs.map((j: any) => [j.retries, j.rounds]), [[2, 2], [2, 2]]);
+  assert.deepEqual(j1.jobs.map((j: any) => [j.retries, j.rounds]), [[0, 1], [0, 1]], "her kontrol tek deneme");
   assert.equal((await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:11:05Z")).json.jobs.length, 0, "sahiplenilen iş tekrar verilmez");
   st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:11:06Z"))).json;
   assert.equal(st.probe.mode, "tr");
@@ -753,17 +780,21 @@ test("Türkiye kontrol noktası: geçiş, sahiplenme, ana durum, yurt dışı bi
   const j3 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:15:45Z")).json;
   assert.equal(j3.jobs.length, 0, "aynı dakikanın planlı kontrolü bir kez");
 
-  // Türkiye'den gerçek kesinti: bildirim gider; sonra 30 sn'de bir tek denemeyle bakılır
+  // Türkiye'den gerçek kesinti (paketin onay sayısı 2): ilk başarısızlık şüpheli, 30 sn sonra ikincisi kesinti
   const j4 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:20:01Z")).json;
   assert.deepEqual(j4.jobs.map((j: any) => j.id), [geo.id]);
-  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: false, code: 502, attempts: 6 }] }, "2026-11-19T11:20:20Z");
-  assert.equal(h.pushes.length, 2);
-  assert.equal(h.pushes[1].body.aps.alert.title, "Kurum erişilemiyor (İstanbul)");
-  assert.equal(h.pushes[1].body.aps.alert.body, "HTTP 502 · 14:20 kontrolünde, 6 denemede yanıt alınamadı.");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: false, code: 502 }] }, "2026-11-19T11:20:20Z");
+  assert.equal(h.pushes.length, 1, "henüz şüpheli");
   assert.equal((await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:20:40Z")).json.jobs.length, 0, "30 sn dolmadı");
   const j5 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:20:51Z")).json;
   assert.deepEqual(j5.jobs.map((j: any) => [j.id, j.retries, j.rounds]), [[geo.id, 0, 1]]);
-  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: true, code: 200, attempts: 1 }] }, "2026-11-19T11:20:55Z");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: false, code: 502 }] }, "2026-11-19T11:20:55Z");
+  assert.equal(h.pushes.length, 2);
+  assert.equal(h.pushes[1].body.aps.alert.title, "Kurum erişilemiyor (İstanbul)");
+  assert.equal(h.pushes[1].body.aps.alert.body, "HTTP 502 · 14:20 itibarıyla 2 kontrolde yanıt alınamadı.");
+  const j6 = (await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:21:26Z")).json;
+  assert.deepEqual(j6.jobs.map((j: any) => j.id), [geo.id], "kesintide 30 sn'de bir");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: geo.id, ok: true, code: 200 }] }, "2026-11-19T11:21:30Z");
   assert.equal(h.pushes.length, 3);
   assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir (İstanbul)");
 
@@ -808,6 +839,8 @@ test("dueForTr: planlı, bilinmeyen, kesinti ve sahiplenme", () => {
   assert.equal(dueForTr([mk({ interval_min: 60, status: "unknown", tr_at: null })], now).due.length, 1);
   assert.equal(dueForTr([mk({ tr_claim: now + 1000 })], now).due.length, 0, "sahiplenilmiş");
   assert.equal(dueForTr([mk({ interval_min: 60, tr_force: 1 })], now).due.length, 1);
+  assert.equal(dueForTr([mk({ interval_min: 60, fail_count: 2, tr_at: now - 31_000 })], now).due.length, 1, "şüpheli: 30 sn'de bir");
+  assert.equal(dueForTr([mk({ interval_min: 60, fail_count: 2, tr_at: now - 10_000 })], now).due.length, 0);
 });
 
 test("bakım modu: bakımdaki kesinti ve düzelme yutulur, sonrası doğru değerlendirilir", async () => {
@@ -967,33 +1000,35 @@ test("kontrol noktaları: paket ayarıyla Türkiye ya da yurt dışı kapatılı
   assert.equal(st.sites[0].abroad, null);
 });
 
-test("yurt dışı bildirimleri: iki turla doğrulanır, paket ayarıyla herkes için kapatılır", async () => {
+test("yurt dışı bildirimleri: kesinti onayıyla doğrulanır, paket ayarıyla herkes için kapatılır", async () => {
   const h = await harness();
+  h.realConfirm = true;
   h.env.AGENT_TOKEN_SHA256 = await sha256Hex(AGENT);
   await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
   await call(h, "PUT", "/v1/device", { apnsToken: "ab".repeat(32), lang: "tr", tz: "Europe/Istanbul" });
   const pkg = (await call(h, "POST", "/v1/packages", { name: "P" })).json;
   assert.equal(pkg.notifyTr, true);
   assert.equal(pkg.notifyGlobal, true);
+  await call(h, "PATCH", `/v1/packages/${pkg.id}`, { retries: 2 });
   const a = (await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "a.example.com", name: "Kurum", intervalMin: 5 })).json;
   await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:07:30Z");
   await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: true, code: 200 }] }, "2026-11-19T11:07:35Z");
   await tick(h, "2026-11-19T11:10:00Z");
   assert.equal(h.pushes.length, 0);
 
-  // Yurt dışından kapandı: iki tam tur (6 deneme) sonra bildirim
+  // Yurt dışından kapandı: onay sayısı 2 → dakika başı şüpheli, 30. saniyede kesinti ve bildirim
   h.siteStatus.set("a.example.com", 403);
   h.probes = [];
   await tick(h, "2026-11-19T11:15:00Z");
-  assert.equal(h.probes.filter((p) => p.host === "a.example.com").length, 6);
+  assert.equal(h.probes.filter((p) => p.host === "a.example.com").length, 2);
   assert.equal(h.pushes.length, 1);
   assert.equal(h.pushes[0].body.aps.alert.title, "Kurum erişilemiyor (Frankfurt)");
-  assert.equal(h.pushes[0].body.aps.alert.body, "HTTP 403 · 14:15 kontrolünde, 6 denemede yanıt alınamadı.");
+  assert.equal(h.pushes[0].body.aps.alert.body, "HTTP 403 · 14:15 itibarıyla 2 kontrolde yanıt alınamadı.");
   assert.equal(h.pushes[0].body.kind, "abroad-down");
-  // Erişilemezken her dakika tek denemeyle bakılır; tekrar bildirim yok
+  // Erişilemezken dakika başı ve 30. saniyede tek denemeyle bakılır; tekrar bildirim yok
   h.probes = [];
   await tick(h, "2026-11-19T11:16:00Z");
-  assert.equal(h.probes.filter((p) => p.host === "a.example.com").length, 1);
+  assert.equal(h.probes.filter((p) => p.host === "a.example.com").length, 2);
   assert.equal(h.pushes.length, 1);
   h.siteStatus.set("a.example.com", 200);
   await tick(h, "2026-11-19T11:17:00Z");
@@ -1016,14 +1051,16 @@ test("yurt dışı bildirimleri: iki turla doğrulanır, paket ayarıyla herkes 
   // Türkiye bildirimleri kapatıldı: Türkiye kesintisi bildirilmez
   await call(h, "PATCH", `/v1/packages/${pkg.id}`, { notifyTr: false });
   await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:25:01Z");
-  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: false, code: 500, attempts: 6 }] }, "2026-11-19T11:25:20Z");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: false, code: 500 }] }, "2026-11-19T11:25:20Z");
+  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:25:51Z");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: false, code: 500 }] }, "2026-11-19T11:25:55Z");
   assert.equal(h.pushes.length, 2);
-  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:25:30Z"))).json;
+  st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:25:58Z"))).json;
   assert.equal(st.sites[0].status, "down");
   // Geri açınca bir sonraki geçiş bildirilir
   await call(h, "PATCH", `/v1/packages/${pkg.id}`, { notifyTr: true });
-  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:26:01Z");
-  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: true, code: 200 }] }, "2026-11-19T11:26:05Z");
+  await agentCall(h, "GET", "/v1/agent/jobs", undefined, "2026-11-19T11:26:30Z");
+  await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: true, code: 200 }] }, "2026-11-19T11:26:35Z");
   assert.equal(h.pushes.length, 3);
   assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir (İstanbul)");
 });

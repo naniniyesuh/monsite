@@ -36,6 +36,12 @@ struct Site: Identifiable, Codable, Hashable {
     var checkPending: Bool? = nil
     /// Ana durumun ölçüldüğü yer: "tr" ya da "global" (2.3.1)
     var checkedFrom: String? = nil
+    /// Kesinti onayı (2.3.1): üst üste başarısız kontrol sayısı (site henüz "erişilemiyor" değil) ve ilkinin zamanı
+    var failCount: Int? = nil
+    var failSince: Double? = nil
+
+    /// Yanıt vermiyor, kesinti onayı bekleniyor (30 sn'de bir yeniden bakılıyor)
+    var isSuspect: Bool { (failCount ?? 0) > 0 && displayStatus != .down && displayStatus != .paused }
 
     struct Abroad: Codable, Hashable {
         var status: String
@@ -43,6 +49,7 @@ struct Site: Identifiable, Codable, Hashable {
         var code: Int?
         var error: String?
         var at: Double?
+        var failCount: Int? = nil
         var isDown: Bool { status == "down" }
         var sinceDate: Date? { since.map { Date(timeIntervalSince1970: $0 / 1000) } }
         var checkedAt: Date? { at.map { Date(timeIntervalSince1970: $0 / 1000) } }
@@ -67,7 +74,7 @@ struct Site: Identifiable, Codable, Hashable {
     /// Kesinti sürerken sunucu sıklıktan bağımsız olarak 30 saniyede bir bakar.
     var nextCheck: Date? {
         if paused { return nil }
-        if displayStatus == .down {
+        if displayStatus == .down || isSuspect {
             let now = Date().timeIntervalSince1970
             return Date(timeIntervalSince1970: (floor(now / 30) + 1) * 30)
         }

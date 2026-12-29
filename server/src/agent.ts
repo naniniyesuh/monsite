@@ -68,8 +68,8 @@ export function dueForTr(jobs: CheckJob[], nowMs: number): { due: CheckJob[]; sc
       isScheduled ||
       // Yeni eklenen ya da durumu sıfırlanan site: hemen (sonra en geç dakikada bir, durum belli olana kadar)
       (s.status === "unknown" && (last === null || nowMs - last >= 60_000)) ||
-      // Kesinti sürerken sıklık ne olursa olsun 30 saniyede bir
-      (s.status === "down" && (last === null || nowMs - last >= TR_OUTAGE_RECHECK_MS));
+      // Şüpheli (kesinti onayı bekleniyor) ya da erişilemez: sıklık ne olursa olsun 30 saniyede bir
+      ((s.status === "down" || (s.fail_count ?? 0) > 0) && (last === null || nowMs - last >= TR_OUTAGE_RECHECK_MS));
     if (!want) continue;
     due.push(j);
     if (isScheduled) scheduled.add(s.id);
@@ -121,7 +121,7 @@ async function touchSeen(env: Env, nowMs: number, version: string | null, opts: 
   if (m.get("agent_active") !== "1") {
     st.push(metaSet(env, "agent_active", "1"));
     st.push(env.DB.prepare(
-      "UPDATE sites SET cf_status = status, cf_since = status_since, cf_code = last_code, cf_error = last_error, status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0 WHERE package_id IN (SELECT id FROM packages WHERE vantage_tr = 1)",
+      "UPDATE sites SET cf_status = status, cf_since = status_since, cf_code = last_code, cf_error = last_error, status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0, fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL WHERE package_id IN (SELECT id FROM packages WHERE vantage_tr = 1)",
     ));
   }
   const wasDown = m.get("agent_alert") === "down";
@@ -171,7 +171,7 @@ export async function handleAgent(env: Env, req: Request, path: string, nowMs: n
     // Yalnızca Türkiye kontrol noktası açık paketlerin siteleri
     const all = (await jobsFor(env)).filter((j) => (j.pkg.vantage_tr ?? 1) === 1);
     const { due, scheduled } = dueForTr(all, nowMs);
-    const busy = due.length > 0 || all.some((j) => j.site.status !== "up" || (j.site.tr_force ?? 0) === 1);
+    const busy = due.length > 0 || all.some((j) => j.site.status !== "up" || (j.site.fail_count ?? 0) > 0 || (j.site.tr_force ?? 0) === 1);
     const ids = due.map((j) => j.site.id);
     const st = [
       ...updateIn(env, "UPDATE sites SET tr_claim = ?, tr_force = 0 WHERE id IN (?)", ids, nowMs + CLAIM_MS),
@@ -185,7 +185,7 @@ export async function handleAgent(env: Env, req: Request, path: string, nowMs: n
         id: j.site.id,
         url: j.site.url,
         timeoutS: j.pkg.timeout_s,
-        // Site zaten erişilemezse tek deneme (yalnızca düzelme aranır); değilse iki tam tur × (1 + tekrar)
+        // Her kontrol tek deneme; kesinti onayı art arda kontrollerle (30 sn arayla) sunucuda yapılır
         retries: retriesFor(j),
         rounds: roundsFor(j),
       })),

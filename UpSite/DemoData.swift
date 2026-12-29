@@ -33,9 +33,9 @@ enum DemoData {
     static func state() -> ([SitePackage], [Site], Date?) {
         let created = Date().addingTimeInterval(-30 * 86_400).timeIntervalSince1970 * 1000
         let packages = [
-            SitePackage(id: "p1", name: L.current == .tr ? "Sitelerim" : "My sites", key: "7K2PQ9XAMH4D", isOwner: true, members: 1, retries: 2, timeoutS: 15, createdAt: created),
-            SitePackage(id: "p2", name: L.current == .tr ? "Web ekibi" : "Web team", key: "R8VN3CWE6TJB", isOwner: false, members: 5, retries: 2, timeoutS: 15, createdAt: created),
-            SitePackage(id: "p3", name: L.current == .tr ? "Kurum alan adları" : "Org domains", key: "M4KD8QW2ZP7H", isOwner: true, members: 3, retries: 2, timeoutS: 15,
+            SitePackage(id: "p1", name: L.current == .tr ? "Sitelerim" : "My sites", key: "7K2PQ9XAMH4D", isOwner: true, members: 1, retries: 5, timeoutS: 15, createdAt: created),
+            SitePackage(id: "p2", name: L.current == .tr ? "Web ekibi" : "Web team", key: "R8VN3CWE6TJB", isOwner: false, members: 5, retries: 5, timeoutS: 15, createdAt: created),
+            SitePackage(id: "p3", name: L.current == .tr ? "Kurum alan adları" : "Org domains", key: "M4KD8QW2ZP7H", isOwner: true, members: 3, retries: 5, timeoutS: 15,
                         monitoring: false, createdAt: created),
         ]
         var sites = [

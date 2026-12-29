@@ -270,7 +270,15 @@ struct SiteRow: View {
 
     var body: some View {
         HStack(alignment: showBars ? .top : .center, spacing: 12) {
-            StatusLight(status: site.displayStatus)
+            Group {
+                if site.isSuspect {
+                    // Yanıt vermiyor, kesinti onayı bekleniyor
+                    Circle().fill(Theme.warn).frame(width: 12, height: 12).frame(width: 24, height: 24)
+                        .accessibilityLabel(L.s("suspect.label"))
+                } else {
+                    StatusLight(status: site.displayStatus)
+                }
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(site.name).font(.body.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
@@ -325,6 +333,9 @@ enum SiteText {
             // Sertifika bilgisi varsa onu göster: izlemesi kapalı paketler çoğunlukla sertifika takibi için
             if let r = CertStore.shared.records[s.host], let d = r.daysLeft { return L.s("site.monitoringOffCert", d) }
             return L.s("site.monitoringOff")
+        }
+        if s.isSuspect, let pkg = SiteStore.shared.package(s.packageId) {
+            return L.s("suspect.meta", s.failCount ?? 1, max(1, pkg.retries))
         }
         switch s.displayStatus {
         case .paused: return L.s("site.paused")

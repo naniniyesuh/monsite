@@ -65,7 +65,7 @@ export async function memberCount(env: Env, packageId: string): Promise<number> 
 export async function createPackage(env: Env, deviceId: string, name: string, nowMs: number, from?: { retries: number; timeout_s: number }, monitoring = true): Promise<PackageRow> {
   const pkg: PackageRow = {
     id: crypto.randomUUID(), name, join_key: newJoinKey(), owner_id: deviceId,
-    retries: from?.retries ?? 2, timeout_s: from?.timeout_s ?? 15, monitoring: monitoring ? 1 : 0, created_at: nowMs,
+    retries: Math.max(from?.retries ?? 5, 1), timeout_s: from?.timeout_s ?? 15, monitoring: monitoring ? 1 : 0, created_at: nowMs,
   };
   await env.DB.batch([
     env.DB.prepare("INSERT INTO packages (id, name, join_key, owner_id, retries, timeout_s, monitoring, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
@@ -290,7 +290,10 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
     ips: parseIps(s.last_ips),
     lastCheckAt: recent[0] ? recent[0][0] * 60_000 : null,
     // Kesinti sürerken her 30 saniyede bir bakılır (dakika başı ve 30. saniye).
-    nextCheckAt: s.paused ? null : s.status === "down"
+    // Şüpheli: kesinti onayı için art arda kaç kontrol başarısız oldu (site henüz "erişilemiyor" değil)
+    failCount: s.status === "down" ? 0 : (s.fail_count ?? 0),
+    failSince: s.status === "down" ? null : (s.fail_since ?? null),
+    nextCheckAt: s.paused ? null : (s.status === "down" || (s.fail_count ?? 0) > 0)
       ? (Math.floor(nowMs / 30_000) + 1) * 30_000
       : nextRun(s.interval_min, s.anchor_min, nowMs) * 60_000,
     // En yeni başta, en fazla 24 sonuç: [zaman(ms), kod] (kod -1 = bağlantı yok)
@@ -302,6 +305,7 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
       code: s.cf_code ?? null,
       error: s.cf_status === "down" ? (s.cf_error ?? null) : null,
       at: s.cf_at ?? null,
+      failCount: s.cf_status === "down" ? 0 : (s.cf_fail_count ?? 0),
     } : null,
     // "Şimdi kontrol et" Türkiye kontrol noktasına iletildi, sonuç birkaç saniye içinde gelir
     checkPending: fromTr && (s.tr_force ?? 0) === 1,

@@ -28,7 +28,7 @@ export async function scheduled(env: Env, ctx: Ctx, scheduledMs: number, opts: R
     .bind(scheduledMs).all<{ id: string }>()).results;
   if (ended.length) {
     await env.DB.batch(ended.flatMap((p) => [
-      env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, tr_at = NULL, anchor_min = ? WHERE package_id = ?").bind(tick, p.id),
+      env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, tr_at = NULL, fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL, anchor_min = ? WHERE package_id = ?").bind(tick, p.id),
       env.DB.prepare("UPDATE packages SET quiet_until = NULL WHERE id = ?").bind(p.id),
     ]));
   }
@@ -41,32 +41,38 @@ export async function scheduled(env: Env, ctx: Ctx, scheduledMs: number, opts: R
   const all = await jobsFor(env);
   // Ana durumu Türkiye'den belirlenen paketler: burada yalnızca yurt dışı (Cloudflare) kontrolü, planlı
   // sıklıkta ve yalnızca paketin yurt dışı kontrol noktası açıksa. Yurt dışı bildirimleri paket ayarıyla kapatılabilir.
+  // Şüpheli ya da erişilemez: kesinti onayı/düzelme için her dakika ve 30. saniyede yeniden bakılır.
+  const hot = (j: CheckJob) => j.site.status === "down" || (j.site.fail_count ?? 0) > 0;
+  const hotAbroad = (j: CheckJob) => j.site.cf_status === "down" || (j.site.cf_fail_count ?? 0) > 0;
   const abroad = all.filter((j) => abroadInfo(probe, j.pkg)
-    // yurt dışından erişilemiyorsa düzelmeyi yakalamak için her dakika
-    && (isDue(j.site.interval_min, j.site.anchor_min, tick) || (j.site.cf_at ?? null) === null || j.site.cf_status === "down"));
+    && (isDue(j.site.interval_min, j.site.anchor_min, tick) || (j.site.cf_at ?? null) === null || hotAbroad(j)));
   let batches = abroad.length ? await dispatch(env, ctx, abroad, tick, scheduledMs, opts, "abroad") : 0;
 
   // Ana durumu Cloudflare'den belirlenen paketler (ajan yok ya da paketin Türkiye kontrol noktası kapalı).
-  // Sırası gelen siteler ve erişilemeyen siteler: kesinti sürerken sıklık ne olursa olsun her dakika bakılır…
-  // (bakım sonrası sıfırlanan siteler de hemen)
+  // Sırası gelen siteler, şüpheli ve erişilemeyen siteler (bakım sonrası sıfırlananlar da hemen).
   const primary = all.filter((j) => !trPrimary(probe, j.pkg));
-  const jobs = primary.filter((j) => j.site.status === "down" || isDue(j.site.interval_min, j.site.anchor_min, tick)
+  const jobs = primary.filter((j) => hot(j) || isDue(j.site.interval_min, j.site.anchor_min, tick)
     || (j.site.status === "unknown" && j.site.anchor_min === tick));
   batches += jobs.length ? await dispatch(env, ctx, jobs, tick, scheduledMs, opts) : 0;
 
-  // …ve aynı dakikanın 30. saniyesinde bir kez daha (bu turda yeni düşenler dahil). Böylece düzelme en geç
-  // 30 sn içinde fark edilir. Bildirim yalnızca durum değiştiğinde gider; ara kontroller bildirim üretmez.
-  const primaryIds = new Set(primary.map((j) => j.site.id));
-  const down = (await env.DB.prepare(
-    "SELECT s.id FROM sites s JOIN packages p ON p.id = s.package_id WHERE s.status = 'down' AND s.paused = 0 AND p.monitoring = 1",
-  ).all<{ id: string }>()).results.filter((d) => primaryIds.has(d.id));
-  if (down.length) {
+  // …ve aynı dakikanın 30. saniyesinde bir kez daha (bu turda şüpheli olanlar dahil): kesinti onayı
+  // (varsayılan 5 kontrol ≈ 2 dk) ve düzelme 30 sn aralıkla izlenir. Bildirim yalnızca durum değiştiğinde gider.
+  const ids = new Set(all.map((j) => j.site.id));
+  const hotIds = (await env.DB.prepare(
+    `SELECT s.id FROM sites s JOIN packages p ON p.id = s.package_id WHERE s.paused = 0 AND p.monitoring = 1
+       AND (s.status = 'down' OR s.fail_count > 0 OR s.cf_status = 'down' OR s.cf_fail_count > 0)`,
+  ).all<{ id: string }>()).results.map((d) => d.id).filter((id) => ids.has(id));
+  if (hotIds.length) {
     const delay = opts.outageRecheckMs ?? OUTAGE_RECHECK_S * 1000;
     const at = scheduledMs + delay;
     const wait = at - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    const again = (await jobsFor(env, down.map((d) => d.id))).filter((j) => j.site.status === "down" && !trPrimary(probe, j.pkg));
-    if (again.length) batches += await dispatch(env, ctx, again, tick, at, { ...opts, nowMs: opts.nowMs === undefined ? undefined : opts.nowMs + delay });
+    const fresh = await jobsFor(env, hotIds);
+    const o = { ...opts, nowMs: opts.nowMs === undefined ? undefined : opts.nowMs + delay };
+    const again = fresh.filter((j) => !trPrimary(probe, j.pkg) && hot(j));
+    const againAbroad = fresh.filter((j) => abroadInfo(probe, j.pkg) && hotAbroad(j));
+    if (again.length) batches += await dispatch(env, ctx, again, tick, at, o);
+    if (againAbroad.length) batches += await dispatch(env, ctx, againAbroad, tick, at, o, "abroad");
   }
   return { due: jobs.length + abroad.length, batches };
 }

@@ -141,8 +141,13 @@ struct PackageView: View {
             }
 
             Section {
-                Stepper(value: Binding(get: { pkg.retries }, set: { v in Task { await store.updatePackage(pkg, retries: v) } }), in: 0...3) {
-                    HStack { Text(L.s("falseAlarm.retries")); Spacer(); Text("\(pkg.retries)").foregroundStyle(Theme.text3).monospacedDigit() }
+                Stepper(value: Binding(get: { max(1, pkg.retries) }, set: { v in Task { await store.updatePackage(pkg, retries: v) } }), in: 1...10) {
+                    HStack {
+                        Text(L.s("falseAlarm.retries"))
+                        Spacer()
+                        Text(L.s("falseAlarm.retriesValue", max(1, pkg.retries), ConfirmTime.text(max(1, pkg.retries))))
+                            .foregroundStyle(Theme.text3).monospacedDigit()
+                    }
                 }
                 .themedRow()
                 Picker(L.s("falseAlarm.timeout"), selection: Binding(get: { pkg.timeoutS }, set: { v in Task { await store.updatePackage(pkg, timeoutS: v) } })) {
@@ -717,5 +722,16 @@ struct VantageSection: View {
         Task {
             do { try await op(); error = nil } catch { self.error = error.localizedDescription }
         }
+    }
+}
+
+
+/// Kesinti onayı süresi: N kontrol 30 sn arayla → ilk başarısızlıktan bildirime (N-1)×30 sn.
+enum ConfirmTime {
+    static func text(_ checks: Int) -> String {
+        let s = (checks - 1) * 30
+        if s == 0 { return L.s("falseAlarm.immediate") }
+        if s % 60 == 0 { return L.s("falseAlarm.minutes", s / 60) }
+        return s < 60 ? L.s("falseAlarm.secondsShort", s) : L.s("falseAlarm.minutesHalf", s / 60)
     }
 }

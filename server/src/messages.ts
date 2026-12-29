@@ -60,14 +60,21 @@ function reason(code: number | null, error: string | null, lang: Lang): string {
 }
 
 /** place: kontrolün yapıldığı şehir ("İstanbul", "Amsterdam"); başlığa parantez içinde eklenir. */
-export function downMessage(name: string, code: number | null, error: string | null, attempts: number, atMs: number, tz: string, lang: Lang, place: string | null = null) {
+/**
+ * checks: üst üste başarısız kontrol sayısı; firstFailMs: ilkinin zamanı.
+ * Örnek: "HTTP 503 · 14:18–14:20 arası 5 kontrolde yanıt alınamadı."
+ */
+export function downMessage(name: string, code: number | null, error: string | null, checks: number, atMs: number, tz: string, lang: Lang, place: string | null = null, firstFailMs: number | null = null) {
   const t = localTime(atMs, tz);
   const r = reason(code, error, lang);
   const p = place ? ` (${place})` : "";
+  const from = firstFailMs !== null ? localTime(firstFailMs, tz) : null;
   if (lang === "tr") {
-    return { title: `${name} erişilemiyor${p}`, body: `${r} · ${t} kontrolünde${attempts > 1 ? `, ${attempts} denemede yanıt alınamadı` : ""}.` };
+    const when = checks > 1 && from && from !== t ? `${from}–${t} arası ${checks} kontrolde yanıt alınamadı` : checks > 1 ? `${t} itibarıyla ${checks} kontrolde yanıt alınamadı` : `${t} kontrolünde yanıt alınamadı`;
+    return { title: `${name} erişilemiyor${p}`, body: `${r} · ${when}.` };
   }
-  return { title: `${name} is down${p}`, body: `${r} · ${t} check${attempts > 1 ? `, no response after ${attempts} attempts` : ""}.` };
+  const when = checks > 1 && from && from !== t ? `no response in ${checks} checks between ${from} and ${t}` : checks > 1 ? `no response in ${checks} checks as of ${t}` : `no response at the ${t} check`;
+  return { title: `${name} is down${p}`, body: `${r} · ${when}.` };
 }
 
 export function upMessage(name: string, downSinceMs: number | null, atMs: number, lang: Lang, place: string | null = null) {

@@ -63,6 +63,8 @@ test("ajan uçtan uca: Türkiye'ye geçiş, kesinti, internet sorunu", async (t)
 
   await fetch(api + "/v1/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ deviceId: DEV, secret: SECRET }) });
   const pkg = await call("POST", "/v1/packages", { name: "E2E" });
+  // Uçtan uca testte kesinti onayı tek kontrol (onay mantığı birim testlerinde)
+  await call("PATCH", "/v1/packages/" + pkg.id, { retries: 1 });
   await call("POST", "/v1/packages/" + pkg.id + "/sites", { domains: ["http://site-up.example.com:18081/ok", "http://site-down.example.com:18081/down"], intervalMin: 5 });
   // Toplu eklemede port atılır; test için adresleri porta çevir
   const st0 = await call("GET", "/v1/state");

@@ -103,7 +103,9 @@ async function body(req: Request): Promise<Record<string, unknown>> {
 }
 
 const bool = (v: unknown) => (v ? 1 : 0);
-const clampRetries = (v: number) => Math.max(0, Math.min(3, Math.round(v)));
+// "Tekrar deneme": kesinti için üst üste başarısız olması gereken kontrol sayısı (30 sn arayla; 5 ≈ 2 dk).
+// 2.3 ve öncesi uygulamalar 0–3 gönderebilir; en az 1.
+const clampRetries = (v: number) => Math.max(1, Math.min(10, Math.round(v)));
 const clampTimeout = (v: number) => Math.max(5, Math.min(30, Math.round(v)));
 
 function packageName(raw: unknown, lang: string): string {
@@ -266,7 +268,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
           if ((n?.n ?? 0) > lim.monitoredPerPackage) return error(403, "monitor-limit");
         }
         // Açılıp kapanınca durumlar sıfırlanır: eski "erişilemiyor" kalmaz, açılışta yanlış "düzeldi" bildirimi gitmez.
-        st.push(env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, anchor_min = ? WHERE package_id = ?")
+        st.push(env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, fail_count = 0, fail_since = NULL, anchor_min = ? WHERE package_id = ?")
           .bind(toMin(now) + 1, pkg.id));
       }
       if (typeof b.maintenance === "boolean" && (b.maintenance ? 1 : 0) !== (pkg.maintenance ?? 0)) {
@@ -290,11 +292,11 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
         next.vantage_global = vgl;
         st.push(env.DB.prepare("UPDATE packages SET vantage_tr = ?, vantage_global = ? WHERE id = ?").bind(vtr, vgl, pkg.id));
         if (vtr !== (pkg.vantage_tr ?? 1)) {
-          st.push(env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0, anchor_min = ? WHERE package_id = ?")
+          st.push(env.DB.prepare("UPDATE sites SET status = 'unknown', status_since = NULL, tr_at = NULL, tr_claim = 0, fail_count = 0, fail_since = NULL, anchor_min = ? WHERE package_id = ?")
             .bind(toMin(now) + 1, pkg.id));
         }
         if (vgl === 0) {
-          st.push(env.DB.prepare("UPDATE sites SET cf_status = 'unknown', cf_since = NULL, cf_code = NULL, cf_error = NULL, cf_at = NULL WHERE package_id = ?").bind(pkg.id));
+          st.push(env.DB.prepare("UPDATE sites SET cf_status = 'unknown', cf_since = NULL, cf_code = NULL, cf_error = NULL, cf_at = NULL, cf_fail_count = 0, cf_fail_since = NULL WHERE package_id = ?").bind(pkg.id));
         }
       }
       // Kontrol noktalarının bildirimleri (tüm üyeler için)
@@ -471,10 +473,13 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       }
       const st = [env.DB.prepare("UPDATE sites SET name = ?, interval_min = ?, anchor_min = ?, paused = ?, status = ?, status_since = ? WHERE id = ?")
         .bind(next.name, next.interval_min, next.anchor_min, next.paused, next.status, next.status_since, site.id)];
+      if (next.paused !== site.paused) {
+        st.push(env.DB.prepare("UPDATE sites SET fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL WHERE id = ?").bind(site.id));
+      }
       if (urlChanged) {
         st.push(
           env.DB.prepare(`UPDATE sites SET url = ?, last_code = NULL, last_error = NULL, last_ips = NULL, tr_at = NULL, tr_claim = 0, tr_force = 0, tr_tick = 0,
-            cf_status = 'unknown', cf_since = NULL, cf_code = NULL, cf_error = NULL, cf_at = NULL WHERE id = ?`).bind(next.url, site.id),
+            cf_status = 'unknown', cf_since = NULL, cf_code = NULL, cf_error = NULL, cf_at = NULL, fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL WHERE id = ?`).bind(next.url, site.id),
           env.DB.prepare("DELETE FROM events WHERE site_id = ?").bind(site.id),
           env.DB.prepare("DELETE FROM ip_hits WHERE site_id = ?").bind(site.id),
           env.DB.prepare("UPDATE runs SET data = json_remove(data, ?) WHERE package_id = ?").bind(`$."${site.id}"`, site.package_id),

@@ -236,7 +236,7 @@ final class SiteStore: ObservableObject {
 
     func createPackage(name: String, monitoring: Bool = true) async throws -> SitePackage {
         if demo {
-            let p = SitePackage(id: UUID().uuidString, name: name, key: "DEMO7K2PQ9XA", isOwner: true, members: 1, retries: 2, timeoutS: 15,
+            let p = SitePackage(id: UUID().uuidString, name: name, key: "DEMO7K2PQ9XA", isOwner: true, members: 1, retries: 5, timeoutS: 15,
                                 monitoring: monitoring, createdAt: Date().timeIntervalSince1970 * 1000)
             packages.append(p)
             return p

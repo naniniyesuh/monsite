@@ -24,8 +24,35 @@ export const OUTAGE_RECHECK_S = 30;
  * Bu kontrolde başarısızlık halinde kaç kez daha denenecek. Site zaten erişilemez durumdaysa
  * tekrar deneme yapılmaz: amaç yalnızca düzeldiği anı yakalamak, tek başarılı yanıt yeterli.
  */
-export function retriesFor(job: CheckJob): number {
-  return job.site.status === "down" ? 0 : job.pkg.retries;
+/** Her kontrol tek deneme: kesinti onayı art arda yapılan kontrollerle sağlanır (bkz. decide). */
+export function retriesFor(_job: CheckJob): number {
+  return 0;
+}
+
+/** Kesinti ilan etmek için üst üste başarısız olması gereken kontrol sayısı (paketin "tekrar deneme" ayarı). */
+export function confirmChecks(pkg: PackageRow): number {
+  return Math.max(1, Math.min(10, pkg.retries || 5));
+}
+
+/** Şüpheli ya da erişilemez sitelere bu aralıkla yeniden bakılır (sn). */
+export const SUSPECT_RECHECK_S = 30;
+
+export interface Decision {
+  to: "up" | "down" | null;
+  failCount: number;
+  failSince: number | null;
+}
+
+/**
+ * Bir kontrol sonucunun etkisi. Başarılı: sayaç sıfırlanır, durum "açık" olur. Başarısız: sayaç artar;
+ * site zaten erişilemezse bir şey değişmez; sayaç onay sayısına ulaşınca kesinti başlar.
+ */
+export function decide(status: SiteRow["status"], failCount: number, failSince: number | null, ok: boolean, need: number, nowMs: number): Decision {
+  if (ok) return { to: status === "up" ? null : "up", failCount: 0, failSince: null };
+  const n = failCount + 1;
+  const since = failSince ?? nowMs;
+  if (status === "down") return { to: null, failCount: n, failSince: since };
+  return { to: n >= need ? "down" : null, failCount: n, failSince: since };
 }
 
 /**
@@ -33,10 +60,10 @@ export function retriesFor(job: CheckJob): number {
  * İlk tur başarısız olursa ikinci tur hemen ardından yapılır; ikisi de başarısızsa site erişilemez sayılır
  * ve bildirim gider. Site zaten erişilemezse tek deneme yapılır (yalnızca düzelme aranır).
  */
-export const CONFIRM_ROUNDS = 2;
+export const CONFIRM_ROUNDS = 1;
 
-export function roundsFor(job: CheckJob): number {
-  return job.site.status === "down" ? 1 : CONFIRM_ROUNDS;
+export function roundsFor(_job: CheckJob): number {
+  return 1;
 }
 
 async function checkRounds(job: CheckJob, fetchFn: FetchFn, waitMs: number): Promise<CheckResult> {
@@ -63,11 +90,6 @@ export interface Transition {
   to: "up" | "down";
 }
 
-/** Bir sonucun durum geçişini hesaplar. */
-export function transitionFor(site: SiteRow, result: CheckResult): { to: "up" | "down"; changed: boolean } {
-  const to = result.ok ? "up" : "down";
-  return { to, changed: site.status !== to };
-}
 
 /**
  * Geçiş için bu üyeye bildirim gidecek mi? Sessize alınmışsa (site ya da paket, telefona özel) hayır;
@@ -125,16 +147,17 @@ export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResu
   let transitions: Transition[] = [];
   jobs.forEach((job, i) => {
     const r = results[i];
-    const to = r.ok ? "up" : "down";
     const from = job.site.cf_status ?? "unknown";
-    if (from !== to) {
-      st.push(env.DB.prepare("UPDATE sites SET cf_status = ?, cf_since = ?, cf_code = ?, cf_error = ?, cf_at = ? WHERE id = ? AND cf_status = ?")
-        .bind(to, nowMs, r.code, r.error, nowMs, job.site.id, from));
+    const d = decide(from, job.site.cf_fail_count ?? 0, job.site.cf_fail_since ?? null, r.ok, confirmChecks(job.pkg), nowMs);
+    if (d.to) {
+      st.push(env.DB.prepare("UPDATE sites SET cf_status = ?, cf_since = ?, cf_code = ?, cf_error = ?, cf_at = ?, cf_fail_count = ?, cf_fail_since = ? WHERE id = ? AND cf_status = ?")
+        .bind(d.to, nowMs, r.code, r.error, nowMs, d.failCount, d.failSince, job.site.id, from));
+      const result = d.to === "down" ? { ...r, attempts: d.failCount, firstFailAt: d.failSince } : r;
       // Bildirim metni için önceki kesintinin başlangıcı status_since olarak taşınır
-      transitions.push({ site: { ...job.site, status_since: job.site.cf_since ?? null }, pkg: job.pkg, result: r, from, to });
+      transitions.push({ site: { ...job.site, status_since: job.site.cf_since ?? null }, pkg: job.pkg, result, from, to: d.to });
     } else {
-      st.push(env.DB.prepare("UPDATE sites SET cf_code = ?, cf_error = ?, cf_at = ? WHERE id = ?")
-        .bind(r.code, r.error, nowMs, job.site.id));
+      st.push(env.DB.prepare("UPDATE sites SET cf_code = ?, cf_error = ?, cf_at = ?, cf_fail_count = ?, cf_fail_since = ? WHERE id = ?")
+        .bind(r.code, r.error, nowMs, d.failCount, d.failSince, job.site.id));
     }
   });
   if (st.length) await env.DB.batch(st);
@@ -149,7 +172,7 @@ export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResu
     await sendTransitionPushes(env, notifiable, nowMs, opts.fetchFn ?? fetch, (t, d) => {
       const lang = langOf(d.lang);
       return t.to === "down"
-        ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang, city)
+        ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang, city, t.result.firstFailAt ?? null)
         : upMessage(t.site.name, t.site.status_since, nowMs, lang, city);
     }, "abroad-");
   }
@@ -191,20 +214,23 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
       }
     }
 
-    const t = transitionFor(job.site, r);
-    if (t.changed) {
-      // Durum yalnızca okunduğu haliyle duruyorsa değişir: iki tur uzun sürüp bir sonraki dakikanın kontrolüyle
-      // çakışırsa aynı geçiş iki kez yazılmaz ve iki kez bildirilmez.
+    const d = decide(job.site.status, job.site.fail_count ?? 0, job.site.fail_since ?? null, r.ok, confirmChecks(job.pkg), nowMs);
+    if (d.failCount !== (job.site.fail_count ?? 0) || d.failSince !== (job.site.fail_since ?? null)) {
+      statements.push(env.DB.prepare("UPDATE sites SET fail_count = ?, fail_since = ? WHERE id = ?").bind(d.failCount, d.failSince, job.site.id));
+    }
+    if (d.to) {
+      // Durum yalnızca okunduğu haliyle duruyorsa değişir: çakışan iki kontrol aynı geçişi iki kez yazmaz/bildirmez.
+      const result = d.to === "down" ? { ...r, attempts: d.failCount, firstFailAt: d.failSince } : r;
       statements.push(env.DB.prepare(
         "UPDATE sites SET status = ?, status_since = ?, last_code = ?, last_error = ? WHERE id = ? AND status = ?",
-      ).bind(t.to, nowMs, r.code, r.error, job.site.id, job.site.status));
-      if (!(job.site.status === "unknown" && t.to === "up")) {
+      ).bind(d.to, nowMs, r.code, r.error, job.site.id, job.site.status));
+      if (!(job.site.status === "unknown" && d.to === "up")) {
         statements.push(env.DB.prepare(
           "INSERT INTO events (site_id, device_id, at, kind, code, error) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sites WHERE id = ? AND status = ? AND status_since = ?)",
-        ).bind(job.site.id, job.site.device_id, nowMs, t.to, r.code, r.error, job.site.id, t.to, nowMs));
+        ).bind(job.site.id, job.site.device_id, nowMs, d.to, r.code, r.error, job.site.id, d.to, nowMs));
       }
-      transitions.push({ site: job.site, pkg: job.pkg, result: r, from: job.site.status, to: t.to });
-    } else if (t.to === "down" && (job.site.last_code !== r.code || job.site.last_error !== r.error)) {
+      transitions.push({ site: job.site, pkg: job.pkg, result, from: job.site.status, to: d.to });
+    } else if (!r.ok && (job.site.last_code !== r.code || job.site.last_error !== r.error)) {
       statements.push(env.DB.prepare("UPDATE sites SET last_code = ?, last_error = ? WHERE id = ?")
         .bind(r.code, r.error, job.site.id));
     }
@@ -235,7 +261,7 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
     const lang = langOf(d.lang);
     const place = source === "tr" ? trPlace(lang) : cfCity;
     return t.to === "down"
-      ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang, place)
+      ? downMessage(t.site.name, t.result.code, t.result.error, t.result.attempts, nowMs, d.tz, lang, place, t.result.firstFailAt ?? null)
       : upMessage(t.site.name, t.site.status_since, nowMs, lang, place);
   }, "");
   return transitions;
