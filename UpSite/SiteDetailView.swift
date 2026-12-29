@@ -130,19 +130,23 @@ struct SiteDetailView: View {
 
             if let events = summary?.events, !events.isEmpty {
                 Section {
-                    ForEach(events, id: \.self) { e in
-                        HStack(alignment: .top, spacing: 12) {
-                            Circle().fill(e.kind == "down" ? Theme.down : Theme.up).frame(width: 10, height: 10).padding(.top, 5)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(eventTitle(e)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
-                                Text(e.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L.locale))).font(.footnote).foregroundStyle(Theme.text3)
-                            }
+                    // Olaylar uzun olabilir: 6'dan fazlaysa sabit yükseklikte kendi içinde kaydırılır
+                    Group {
+                        if events.count > 6 {
+                            ScrollView { eventList(events) }
+                                .frame(height: 300)
+                                .scrollIndicators(.visible)
+                        } else {
+                            eventList(events)
                         }
-                        .accessibilityElement(children: .combine)
-                        .themedRow()
                     }
+                    .themedRow()
                 } header: {
-                    SectionLabel(text: L.s("detail.events"))
+                    HStack {
+                        SectionLabel(text: L.s("detail.events"))
+                        Spacer()
+                        if events.count > 6 { Text("\(events.count)").font(.caption).foregroundStyle(Theme.text3) }
+                    }
                 }
             }
 
@@ -280,6 +284,23 @@ struct SiteDetailView: View {
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.divider))
         .accessibilityElement(children: .combine)
+    }
+
+    private func eventList(_ events: [SiteHistory.Event]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(events, id: \.self) { e in
+                HStack(alignment: .top, spacing: 12) {
+                    Circle().fill(e.kind == "down" ? Theme.down : Theme.up).frame(width: 10, height: 10).padding(.top, 5)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(eventTitle(e)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                        Text(e.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L.locale))).font(.footnote).foregroundStyle(Theme.text3)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.vertical, 8)
     }
 
     private func eventTitle(_ e: SiteHistory.Event) -> String {
