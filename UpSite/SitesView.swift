@@ -55,22 +55,12 @@ struct SitesView: View {
                         .listRowBackground(Color.clear)
                 }
 
-                if !store.downSites.isEmpty {
-                    Section {
-                        ForEach(store.downSites) { site in
-                            NavigationLink(value: SitesRoute.site(site.id)) {
-                                SiteRow(site: site, showBars: true, packageName: store.packages.count > 1 ? store.package(site.packageId)?.name : nil)
-                            }
-                            .themedRow()
-                        }
-                    } header: {
-                        SectionLabel(text: L.s("sites.attention"))
-                    }
-                }
-
                 ForEach(store.packages) { pkg in
                     let all = store.sites(in: pkg)
-                    let list = all.filter { !($0.isMonitored && $0.displayStatus == .down) }
+                    // Sorunlu siteler (erişilemeyen, bir kontrol noktasından erişilemeyen, yanıt vermeyen) paketin en üstünde;
+                    // kendi aralarında ve geri kalanlar mevcut sırasını korur.
+                    let sorted = all.enumerated().sorted { ($0.element.attentionRank, $0.offset) < ($1.element.attentionRank, $1.offset) }.map(\.element)
+                    let problems = all.filter(\.needsAttention).count
                     // İzlemesi kapalı paketler varsayılan olarak kapalı başlar
                     let defaultCollapsed = !pkg.isMonitoring
                     let collapsed = collapse.isCollapsed("sites", pkg.id, default: defaultCollapsed)
@@ -79,7 +69,9 @@ struct SitesView: View {
                             MaintenanceBanner(pkg: pkg)
                                 .themedRow()
                         }
-                        if !collapsed {
+                        // Paket kapalıyken de sorunlu siteler görünür kalır
+                        let list = collapsed ? sorted.filter(\.needsAttention) : sorted
+                        Group {
                             ForEach(list) { site in
                                 NavigationLink(value: SitesRoute.site(site.id)) { SiteRow(site: site, showBars: false) }
                                     .themedRow()
@@ -104,7 +96,7 @@ struct SitesView: View {
                                         }
                                     }
                             }
-                            if all.isEmpty {
+                            if all.isEmpty && !collapsed {
                                 Button { addTo = AddTarget(packageId: pkg.id) } label: {
                                     Label(L.s("sites.emptyPackage"), systemImage: "plus.circle")
                                         .font(.subheadline)
@@ -119,6 +111,9 @@ struct SitesView: View {
                                           openPackage: { path.append(.package(pkg.id)) }) {
                             if pkg.members > 1 { HeaderPill(text: "\(pkg.members)", icon: "person.2.fill") }
                             HeaderPill(text: "\(all.count)")
+                            if problems > 0 {
+                                HeaderPill(text: "\(problems)", icon: "exclamationmark.triangle.fill", color: Theme.warn, bg: Theme.warnBg)
+                            }
                             if !pkg.isMonitoring {
                                 HeaderPill(text: L.s("package.monitoringOffShort"), icon: "pause.fill", color: Theme.paused, bg: Theme.pausedBg)
                             }

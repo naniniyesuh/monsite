@@ -59,6 +59,18 @@ struct Site: Identifiable, Codable, Hashable {
 
     var isMuted: Bool { muted ?? false }
 
+    /// Paket içinde sıralama: sorunlu siteler üstte. 0 erişilemiyor, 1 bir kontrol noktasından
+    /// (ör. yurt dışı) erişilemiyor, 2 yanıt vermiyor (onay bekleniyor), 3 sorun yok.
+    var attentionRank: Int {
+        guard isMonitored, !paused else { return 3 }
+        if displayStatus == .down { return 0 }
+        if abroad?.isDown == true { return 1 }
+        if isSuspect { return 2 }
+        if let a = abroad, (a.failCount ?? 0) > 0, a.status != "paused" { return 2 }
+        return 3
+    }
+    var needsAttention: Bool { attentionRank < 3 }
+
     /// Sunucu bu siteyi düzenli kontrol ediyor mu
     var isMonitored: Bool { monitored ?? true }
 
