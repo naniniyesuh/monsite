@@ -220,6 +220,38 @@ VERSION 2.3.1 IS A SMALL UPDATE with usability improvements and bug fixes. No ne
 
 ---
 
+## 1h. Sürüm 2.3.2 (12)
+
+Küçük güncelleme: görsel iyileştirmeler ve küçük kolaylıklar. Yeni izin yok, gizlilik etiketi değişmez. Sunucu sürümden önce yayında (eski sürümlerle uyumlu; `0011_ok_codes.sql`).
+
+**Bu sürümdeki yenilikler**
+```
+• Sertifikalar ekranında site adresleri tam görünüyor; ayrıntılar sertifika sayfasında.
+• Sorunlu siteler kendi paketinin en üstünde listeleniyor.
+• Bir site için başarılı sayılan yanıt kodlarını seçebilirsiniz (ör. servisler için 404).
+• Bir siteyi paketteki herkes için sessize alabilirsiniz.
+• Görsel iyileştirmeler ve küçük düzeltmeler.
+```
+
+**What's New**
+```
+• Site addresses are shown in full on the Certificates screen; details are on the certificate page.
+• Sites with problems are listed at the top of their package.
+• Choose which response codes count as successful for a site (e.g. 404 for services).
+• Mute a site for everyone in the package.
+• Visual improvements and minor fixes.
+```
+
+**İnceleme notunun başına**
+```
+VERSION 2.3.2 IS A SMALL UPDATE with visual improvements and minor fixes. No new permissions, no new data collected (privacy label unchanged), nothing enabled remotely.
+- Certificates tab: cleaner rows; issuer and dates moved to the certificate page.
+- Sites tab: sites with problems are listed at the top of their package.
+- Site details: "Successful response codes" field (default 200-299) and "Mute for everyone in the package".
+```
+
+---
+
 ## 2. Mağaza metinleri
 
 ### Türkçe
