@@ -1109,7 +1109,7 @@ test("başarılı yanıt kodları: 404 dönen servis, ayardan sonra erişilebili
   assert.equal(p.okCodes, "200-299, 404");
   s = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:06:10Z"))).json.sites[0];
   assert.equal(s.status, "up", "ayar değişince hemen yeniden kontrol edilir");
-  assert.equal(s.lastCode, 200, "başarılı sayılan 404 geçmişe 200 olarak yazılır (eski uygulamalar)");
+  assert.equal(s.lastCode, 404, "geçmişe gerçek kod yazılır; uygulama sitenin ayarına göre renklendirir");
   const ups = h.pushes.filter((x) => x.body.aps.alert.title.includes("erişilebilir"));
   assert.equal(ups.length, 1, "düzelme bildirimi");
 

@@ -45,13 +45,16 @@ struct Site: Identifiable, Codable, Hashable {
     var mutedAll: Bool? = nil
 
     var isMutedAll: Bool { mutedAll ?? false }
+    /// Akıllı öneri yalnızca site eklendikten sonraki bu süre içinde gösterilir
+    static let codeHintWindow: TimeInterval = 24 * 3600
     /// Bu sitenin bildirimleri bu telefona gelmiyor mu (telefonda ya da herkes için sessize alındı)
     var isSilenced: Bool { isMuted || isMutedAll }
 
     /// Akıllı öneri: site 2xx dışı bir yanıt kodu yüzünden erişilemiyor ya da şüpheliyse o kod
     /// (yanıt hiç gelmediyse nil: zaman aşımı, DNS vb. başarılı sayılamaz).
     var suggestibleCode: Int? {
-        guard isMonitored, !paused else { return nil }
+        // Yalnızca yeni eklenen sitelerde (ilk 24 saat): sonradan dönen 404 gerçek bir hatadır.
+        guard isMonitored, !paused, Date().timeIntervalSince1970 - createdAt / 1000 < Self.codeHintWindow else { return nil }
         let failing = displayStatus == .down || isSuspect
         if failing, let c = lastCode, (100...599).contains(c), !OkCodes.accepts(c, okCodes) { return c }
         if let a = abroad, a.isDown || (a.failCount ?? 0) > 0, let c = a.code, (100...599).contains(c), !OkCodes.accepts(c, okCodes) { return c }
@@ -117,8 +120,8 @@ struct Site: Identifiable, Codable, Hashable {
     var recentOK: [Bool?] {
         recent.reversed().map { pair in
             guard pair.count > 1 else { return nil }
-            let c = Int(pair[1])
-            return c >= 200 && c < 300
+            // Sitenin başarılı saydığı kodlara göre (varsayılan 200–299)
+            return OkCodes.accepts(Int(pair[1]), okCodes)
         }
     }
 
@@ -252,10 +255,13 @@ struct SiteHistory: Codable {
     /// Yurt dışı (Cloudflare) kontrolünde dönen IP'ler (2.3.1)
     var abroadIps: [IPHit]? = nil
 
+    /// Sitenin başarılı saydığı kodlar; sunucu göndermez, geçmiş getirilirken siteden kopyalanır
+    var okCodes: String? = nil
+
     var okValues: [Bool?] {
         checks.reversed().map { p in
             guard p.count > 1 else { return nil }
-            let c = Int(p[1]); return c >= 200 && c < 300
+            return OkCodes.accepts(Int(p[1]), okCodes)
         }
     }
 

@@ -250,8 +250,9 @@ final class SiteStore: ObservableObject {
     }
 
     func history(_ site: Site) async -> SiteHistory? {
-        if demo { return DemoData.history(for: site) }
-        return try? await api.history(site.id)
+        var h = demo ? DemoData.history(for: site) : try? await api.history(site.id)
+        h?.okCodes = site.okCodes
+        return h
     }
 
     /// Geçmişi getirir ve özetini saklar. Hata olursa eldeki özet korunur.

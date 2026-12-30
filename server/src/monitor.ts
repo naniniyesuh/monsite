@@ -1,7 +1,7 @@
 // Kontrolleri çalıştırır, durum değişikliklerini kaydeder ve bildirim gönderir.
 
 import { checkWithRetries, resolveIps } from "./check.ts";
-import { applyCodes, historyCode } from "./codes.ts";
+import { applyCodes } from "./codes.ts";
 import { pushResultText, sendPushAnyEnv, type PushConfig } from "./apns.ts";
 import { downMessage, inQuietHours, langOf, trPlace, upMessage } from "./messages.ts";
 import { recipientsFor, type Recipient } from "./data.ts";
@@ -208,7 +208,7 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
     // Başarılı sayılan kodlar sitenin ayarına göre (varsayılan 200–299)
     const r = applyCodes(results[i], job.site.ok_codes);
     const runData = perPackage.get(job.pkg.id) ?? {};
-    runData[job.site.id] = historyCode(r);
+    runData[job.site.id] = r.ok ? (r.code ?? 200) : (r.code ?? -1);
     perPackage.set(job.pkg.id, runData);
     if (source === "tr") {
       statements.push(env.DB.prepare("UPDATE sites SET tr_at = ?, tr_claim = 0 WHERE id = ?").bind(nowMs, job.site.id));

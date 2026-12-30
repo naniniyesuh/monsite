@@ -62,9 +62,3 @@ export function applyCodes(r: CheckResult, spec: string | null | undefined): Che
   if (ok === r.ok && (ok ? r.error === null : r.error === "http")) return r;
   return { ...r, ok, error: ok ? null : "http" };
 }
-
-/** Geçmişe yazılacak kod: başarılı sayılan 2xx dışı yanıtlar 200 olarak yazılır (eski uygulamalar 2xx'e bakar). */
-export function historyCode(r: CheckResult): number {
-  if (r.ok) return r.code !== null && r.code !== undefined && r.code >= 200 && r.code < 300 ? r.code : 200;
-  return r.code ?? -1;
-}
