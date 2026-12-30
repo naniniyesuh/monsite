@@ -75,6 +75,7 @@ enum APIError: LocalizedError {
             case "monitor-limit": return L.s("error.monitorLimit")
             case "monitoring-off": return L.s("error.monitoringOff")
             case "no-vantage": return L.s("error.noVantage")
+            case "invalid-codes": return L.s("codes.invalid")
             default: return L.s("error.server", status)
             }
         }

@@ -1,6 +1,7 @@
 // Kontrolleri çalıştırır, durum değişikliklerini kaydeder ve bildirim gönderir.
 
 import { checkWithRetries, resolveIps } from "./check.ts";
+import { applyCodes, historyCode } from "./codes.ts";
 import { pushResultText, sendPushAnyEnv, type PushConfig } from "./apns.ts";
 import { downMessage, inQuietHours, langOf, trPlace, upMessage } from "./messages.ts";
 import { recipientsFor, type Recipient } from "./data.ts";
@@ -148,7 +149,7 @@ export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResu
   let transitions: Transition[] = [];
   const day = Math.floor(nowMs / 86_400_000);
   jobs.forEach((job, i) => {
-    const r = results[i];
+    const r = applyCodes(results[i], job.site.ok_codes);
     const from = job.site.cf_status ?? "unknown";
     if (r.ips && r.ips.length) {
       st.push(env.DB.prepare(
@@ -175,7 +176,7 @@ export async function applyAbroad(env: Env, jobs: CheckJob[], results: CheckResu
     `SELECT id FROM sites WHERE cf_since = ? AND id IN (${transitions.map(() => "?").join(",")})`,
   ).bind(nowMs, ...transitions.map((t) => t.site.id)).all<{ id: string }>()).results.map((x) => x.id));
   transitions = transitions.filter((t) => won.has(t.site.id));
-  const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs) && (t.pkg.notify_global ?? 1) === 1);
+  const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs) && t.site.muted_all !== 1 && (t.pkg.notify_global ?? 1) === 1);
   if (notifiable.length) {
     const city = await globalCity(env);
     await sendTransitionPushes(env, notifiable, nowMs, opts.fetchFn ?? fetch, (t, d) => {
@@ -204,9 +205,10 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
   let transitions: Transition[] = [];
 
   jobs.forEach((job, i) => {
-    const r = results[i];
+    // Başarılı sayılan kodlar sitenin ayarına göre (varsayılan 200–299)
+    const r = applyCodes(results[i], job.site.ok_codes);
     const runData = perPackage.get(job.pkg.id) ?? {};
-    runData[job.site.id] = r.ok ? (r.code ?? 200) : (r.code ?? -1);
+    runData[job.site.id] = historyCode(r);
     perPackage.set(job.pkg.id, runData);
     if (source === "tr") {
       statements.push(env.DB.prepare("UPDATE sites SET tr_at = ?, tr_claim = 0 WHERE id = ?").bind(nowMs, job.site.id));
@@ -261,7 +263,8 @@ export async function applyResults(env: Env, jobs: CheckJob[], results: CheckRes
   transitions = transitions.filter((t) => won.has(t.site.id));
 
   // Bakımdaki paketlerin ve bu kontrol noktasının bildirimleri kapatılmış paketlerin geçişleri kaydedilir ama bildirilmez.
-  const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs)
+  // Paketteki herkes için sessize alınmış sitelerin geçişleri de bildirilmez.
+  const notifiable = transitions.filter((t) => !packageSilenced(t.pkg, nowMs) && t.site.muted_all !== 1
     && (source === "tr" ? (t.pkg.notify_tr ?? 1) : (t.pkg.notify_global ?? 1)) === 1);
   // Türkiye kontrol noktası bağlıyken başlıkta kontrolün yapıldığı şehir yazar: "X erişilemiyor (İstanbul)" /
   // "(Amsterdam)". Ajan yokken (yalnızca Cloudflare) şehir yazılmaz; eski bildirimlerle aynı.

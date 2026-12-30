@@ -138,6 +138,37 @@ final class SiteStore: ObservableObject {
         }
     }
 
+    /// Paketteki herkes için sessize alma (2.4): tüm üyeleri etkiler.
+    func setMutedAll(_ site: Site, _ on: Bool) async {
+        guard let i = sites.firstIndex(where: { $0.id == site.id }) else { return }
+        sites[i].mutedAll = on
+        if demo { return }
+        do {
+            var updated = try await api.updateSite(site.id, ["mutedAll": on])
+            if updated.recent.isEmpty { updated.recent = sites[i].recent; updated.lastCheckAt = sites[i].lastCheckAt; updated.lastCode = sites[i].lastCode }
+            if let j = sites.firstIndex(where: { $0.id == site.id }) { sites[j] = updated }
+            lastError = nil
+        } catch {
+            if let j = sites.firstIndex(where: { $0.id == site.id }) { sites[j].mutedAll = !on }
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Başarılı sayılan yanıt kodlarını kaydeder (nil = 200–299). Sunucu siteyi hemen yeniden kontrol eder.
+    func setOkCodes(_ site: Site, _ codes: String?) async throws {
+        guard let i = sites.firstIndex(where: { $0.id == site.id }) else { return }
+        if demo { sites[i].okCodes = codes; return }
+        let updated = try await api.updateSite(site.id, ["okCodes": codes.map { $0 as Any } ?? NSNull()])
+        if let j = sites.firstIndex(where: { $0.id == site.id }) { sites[j] = updated }
+        lastError = nil
+        // Yeniden kontrolün sonucu birkaç saniye içinde gelir
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            await self?.refresh()
+            if let s = self?.site(site.id) { await self?.loadHistory(s) }
+        }
+    }
+
     func update(_ site: Site, name: String? = nil, interval: Int? = nil, notifyDown: Bool? = nil, notifyUp: Bool? = nil, paused: Bool? = nil) async {
         var f: [String: Any] = [:]
         if let name { f["name"] = name }

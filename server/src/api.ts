@@ -1,6 +1,7 @@
 // İstemci (iOS uygulaması) için HTTP API.
 
 import { anchorFor, normalizeInterval, toMin } from "./schedule.ts";
+import { normalizeCodes } from "./codes.ts";
 import {
   adminLog, adminState, createPackage, deletePackageStatements, getDevice, isAdmin, jobsFor, leaveStatements, limits,
   abroadInfo, ipStats, memberCount, memberPackage, newJoinKey, normalizeKey, packagesOf, probeJson, probeState, trPrimary, RETENTION_DAYS, runsOf, sha256Hex, siteState, stateOf,
@@ -383,6 +384,8 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
     const siteUrl = normalizeUrl(b.url);
     if (!siteUrl) return error(400, "invalid-url");
     const interval = normalizeInterval(b.intervalMin) ?? 15;
+    const okCodes = "okCodes" in b ? normalizeCodes(b.okCodes) : null;
+    if (okCodes === undefined) return error(400, "invalid-codes");
 
     // Paket belirtilmediyse (2.0.x ya da ilk site): ilk paket, hiç yoksa kişisel paket oluşturulur.
     let pkg: PackageRow | null;
@@ -405,11 +408,12 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       id: crypto.randomUUID(), device_id: device.id, package_id: pkg.id, url: siteUrl, name: cleanName(b.name, siteUrl),
       interval_min: interval, anchor_min: anchorFor(interval, now), notify_down: 1, notify_up: 1,
       paused: 0, status: "unknown", status_since: null, last_code: null, last_error: null, created_at: now,
+      ok_codes: okCodes,
     };
     const nd = "notifyDown" in b ? bool(b.notifyDown) : 1;
     const nu = "notifyUp" in b ? bool(b.notifyUp) : 1;
-    const st = [env.DB.prepare("INSERT INTO sites (id, device_id, package_id, url, name, interval_min, anchor_min, paused, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'unknown', ?)")
-      .bind(site.id, device.id, pkg.id, site.url, site.name, site.interval_min, site.anchor_min, now)];
+    const st = [env.DB.prepare("INSERT INTO sites (id, device_id, package_id, url, name, interval_min, anchor_min, paused, status, created_at, ok_codes) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'unknown', ?, ?)")
+      .bind(site.id, device.id, pkg.id, site.url, site.name, site.interval_min, site.anchor_min, now, okCodes)];
     if (nd === 0 || nu === 0) {
       st.push(env.DB.prepare("INSERT INTO site_prefs (site_id, device_id, notify_down, notify_up) VALUES (?, ?, ?, ?)").bind(site.id, device.id, nd, nu));
     }
@@ -459,6 +463,18 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
         }
       }
       if (typeof b.name === "string") next.name = cleanName(b.name, next.url);
+      // Başarılı sayılan yanıt kodları ve herkes için sessize alma paketin ortak ayarıdır (2.4).
+      let codesChanged = false;
+      if ("okCodes" in b) {
+        const oc = normalizeCodes(b.okCodes);
+        if (oc === undefined) return error(400, "invalid-codes");
+        if (oc !== (site.ok_codes ?? null)) {
+          next.ok_codes = oc;
+          codesChanged = true;
+          next.fail_count = 0; next.fail_since = null; next.cf_fail_count = 0; next.cf_fail_since = null;
+        }
+      }
+      if (typeof b.mutedAll === "boolean") next.muted_all = bool(b.mutedAll);
       const iv = normalizeInterval(b.intervalMin);
       if (iv !== null && iv !== site.interval_min) {
         next.interval_min = iv;
@@ -474,6 +490,13 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
       }
       const st = [env.DB.prepare("UPDATE sites SET name = ?, interval_min = ?, anchor_min = ?, paused = ?, status = ?, status_since = ? WHERE id = ?")
         .bind(next.name, next.interval_min, next.anchor_min, next.paused, next.status, next.status_since, site.id)];
+      if (codesChanged) {
+        // Yeni kurala göre baştan sayılır; sonraki kontrol (hemen yapılır) durumu belirler.
+        st.push(env.DB.prepare("UPDATE sites SET ok_codes = ?, fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL, tr_force = 1 WHERE id = ?").bind(next.ok_codes ?? null, site.id));
+      }
+      if ((next.muted_all ?? 0) !== (site.muted_all ?? 0)) {
+        st.push(env.DB.prepare("UPDATE sites SET muted_all = ? WHERE id = ?").bind(next.muted_all ?? 0, site.id));
+      }
       if (next.paused !== site.paused) {
         st.push(env.DB.prepare("UPDATE sites SET fail_count = 0, fail_since = NULL, cf_fail_count = 0, cf_fail_since = NULL WHERE id = ?").bind(site.id));
       }
@@ -501,7 +524,7 @@ export async function handle(env: Env, req: Request, ctx: Ctx, opts: RunOptions 
         ).bind(site.id, device.id, nd, nu, mu));
       }
       await env.DB.batch(st);
-      if (urlChanged) {
+      if (urlChanged || codesChanged) {
         const pkg = await memberPackage(env, device.id, site.package_id) as PackageRow;
         if (pkg.monitoring && !next.paused) ctx.waitUntil(firstCheck(env, next, pkg, now, opts).catch(() => undefined));
       }

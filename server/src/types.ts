@@ -131,6 +131,10 @@ export interface SiteRow {
   fail_since?: number | null;
   cf_fail_count?: number;
   cf_fail_since?: number | null;
+  /** Başarılı sayılan yanıt kodları ("200-299, 404"); NULL = 200–299 (2.4) */
+  ok_codes?: string | null;
+  /** Paketteki herkes için sessize alındı (2.4) */
+  muted_all?: number;
   created_at: number;
 }
 

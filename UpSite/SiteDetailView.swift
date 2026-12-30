@@ -11,6 +11,11 @@ struct SiteDetailView: View {
     @State private var editing = false
     @State private var confirmDelete = false
     @State private var pickingInterval = false
+    @State private var codesText = ""
+    @State private var codesError: String?
+    @State private var savingCodes = false
+    /// "Hayır, gerçek hata" denen kodlar (site + kod), bu telefonda
+    @AppStorage("dismissedCodeHints") private var dismissedHints = ""
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -18,6 +23,38 @@ struct SiteDetailView: View {
             content(site)
         } else {
             Text(L.s("site.deleted")).foregroundStyle(Theme.text3).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.bg)
+        }
+    }
+
+    private func hintKey(_ site: Site, _ code: Int) -> String { "\(site.id):\(code)" }
+    private func hintDismissed(_ site: Site, _ code: Int) -> Bool { dismissedHints.split(separator: "|").contains { $0 == hintKey(site, code) } }
+    private func dismissHint(_ site: Site, _ code: Int) {
+        var list = dismissedHints.split(separator: "|").map(String.init)
+        list.append(hintKey(site, code))
+        dismissedHints = list.suffix(200).joined(separator: "|")
+    }
+
+    private func codesDirty(_ site: Site) -> Bool {
+        codesText.trimmingCharacters(in: .whitespaces) != (site.okCodes ?? "")
+    }
+
+    private func saveTyped(_ site: Site) async {
+        guard codesDirty(site) else { return }
+        switch OkCodes.normalize(codesText) {
+        case .failure: codesError = L.s("codes.invalid")
+        case .success(let v): await saveCodes(site, v)
+        }
+    }
+
+    private func saveCodes(_ site: Site, _ codes: String?) async {
+        savingCodes = true
+        defer { savingCodes = false }
+        do {
+            try await store.setOkCodes(site, codes)
+            codesText = codes ?? ""
+            codesError = nil
+        } catch {
+            codesError = error.localizedDescription
         }
     }
 
@@ -99,6 +136,15 @@ struct SiteDetailView: View {
                         .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                }
+            }
+
+            if let code = site.suggestibleCode, !hintDismissed(site, code) {
+                Section {
+                    CodeHintCard(code: code,
+                                 accept: { Task { await saveCodes(site, OkCodes.adding(code, to: site.okCodes)) } },
+                                 dismiss: { dismissHint(site, code) })
+                        .themedRow()
                 }
             }
 
@@ -190,15 +236,25 @@ struct SiteDetailView: View {
             }
 
             Section {
-                Toggle(isOn: Binding(get: { site.isMuted }, set: { v in Task { await store.setMuted(site, v) } })) {
+                // Herkes için sessize alınmışsa telefondaki anahtar açık ve değiştirilemez görünür.
+                Toggle(isOn: Binding(get: { site.isSilenced }, set: { v in Task { await store.setMuted(site, v) } })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L.s("mute.siteTitle"))
-                        Text(L.s("mute.siteHint")).font(.footnote).foregroundStyle(Theme.text3)
+                        Text(site.isMutedAll ? L.s("mute.allLockedHint") : L.s("mute.siteHint")).font(.footnote).foregroundStyle(Theme.text3)
+                    }
+                }
+                .tint(Theme.accent)
+                .disabled(site.isMutedAll)
+                .themedRow()
+                Toggle(isOn: Binding(get: { site.isMutedAll }, set: { v in Task { await store.setMutedAll(site, v) } })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L.s("mute.allTitle"))
+                        Text(L.s("mute.allHint")).font(.footnote).foregroundStyle(Theme.text3)
                     }
                 }
                 .tint(Theme.accent)
                 .themedRow()
-                if !site.isMuted {
+                if !site.isSilenced {
                     Toggle(L.s("notify.down"), isOn: Binding(get: { site.notifyDown }, set: { v in Task { await store.update(site, notifyDown: v) } }))
                         .themedRow()
                     Toggle(L.s("notify.up"), isOn: Binding(get: { site.notifyUp }, set: { v in Task { await store.update(site, notifyUp: v) } }))
@@ -210,6 +266,42 @@ struct SiteDetailView: View {
                 if store.package(site.packageId)?.isMuted == true { Text(L.s("mute.packageMutedNote")) }
             }
             .tint(Theme.barUp)
+
+            if site.isMonitored {
+                Section {
+                    HStack(spacing: 10) {
+                        TextField(OkCodes.defaultText, text: $codesText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.done)
+                            .onSubmit { Task { await saveTyped(site) } }
+                            .onChange(of: codesText) { _ in codesError = nil }
+                            .accessibilityLabel(L.s("codes.title"))
+                        if savingCodes {
+                            ProgressView()
+                        } else if codesDirty(site) {
+                            Button(L.s("codes.save")) { Task { await saveTyped(site) } }
+                                .buttonStyle(.borderless).font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    .themedRow()
+                    if site.okCodes != nil {
+                        Button(L.s("codes.reset")) { Task { await saveCodes(site, nil) } }
+                            .font(.subheadline)
+                            .themedRow()
+                    }
+                } header: {
+                    SectionLabel(text: L.s("codes.title"))
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let codesError { Text(codesError).foregroundStyle(Theme.down) }
+                        Text(L.s("codes.footer"))
+                    }
+                }
+                .onAppear { codesText = site.okCodes ?? "" }
+                .onChange(of: site.okCodes) { v in codesText = v ?? "" }
+            }
 
             Section {
                 if site.isMonitored {
@@ -526,5 +618,30 @@ struct IntervalSheet: View {
             .onAppear { interval = CheckInterval.clamp(site.intervalMin) }
         }
         .presentationDetents([.medium])
+    }
+}
+
+
+/// Akıllı öneri: site 2xx dışı bir kod döndürüyor; bir servisse ve bu kod normal davranışıysa tek dokunuşla başarılı sayılır.
+private struct CodeHintCard: View {
+    let code: Int
+    let accept: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle.fill").font(.title3).foregroundStyle(Theme.warn)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L.s("codes.hintTitle", code)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                Text(L.s("codes.hintBody", code)).font(.footnote).foregroundStyle(Theme.text2)
+                HStack(spacing: 14) {
+                    Button(L.s("codes.hintAccept", code), action: accept)
+                        .buttonStyle(.borderedProminent).tint(Theme.accentFill).font(.footnote.weight(.semibold))
+                    Button(L.s("codes.hintDismiss"), action: dismiss)
+                        .buttonStyle(.borderless).font(.footnote).foregroundStyle(Theme.text3)
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

@@ -1,3 +1,4 @@
+import { normalizeCodes, codeAccepted, applyCodes } from "../src/codes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeD1 } from "./fake-d1.ts";
@@ -1068,4 +1069,81 @@ test("yurt dışı bildirimleri: kesinti onayıyla doğrulanır, paket ayarıyla
   await agentCall(h, "POST", "/v1/agent/results", { net: { ok: true }, results: [{ id: a.id, ok: true, code: 200 }] }, "2026-11-19T11:26:35Z");
   assert.equal(h.pushes.length, 3);
   assert.equal(h.pushes[2].body.aps.alert.title, "Kurum tekrar erişilebilir (İstanbul)");
+});
+
+test("başarılı yanıt kodları: yazım, doğrulama ve normalleştirme", () => {
+  assert.equal(normalizeCodes("404, 200-299"), "200-299, 404");
+  assert.equal(normalizeCodes("200-299"), null, "varsayılanla aynı → null");
+  assert.equal(normalizeCodes(""), null);
+  assert.equal(normalizeCodes(null), null);
+  assert.equal(normalizeCodes("200-204,205-299,401"), "200-299, 401", "bitişik aralıklar birleşir");
+  assert.equal(normalizeCodes("404"), "404");
+  assert.equal(normalizeCodes("abc"), undefined);
+  assert.equal(normalizeCodes("700"), undefined);
+  assert.equal(normalizeCodes("300-200"), undefined);
+  assert.equal(normalizeCodes(42), undefined);
+  assert.equal(codeAccepted(404, "200-299, 404"), true);
+  assert.equal(codeAccepted(404, null), false);
+  assert.equal(codeAccepted(204, null), true);
+  // Yanıt yoksa kod ayarı ne olursa olsun başarısız
+  assert.equal(applyCodes({ ok: false, code: null, error: "timeout", attempts: 1 }, "100-599").ok, false);
+  assert.deepEqual(applyCodes({ ok: false, code: 404, error: "http", attempts: 1 }, "404"), { ok: true, code: 404, error: null, attempts: 1 });
+  assert.deepEqual(applyCodes({ ok: true, code: 200, error: null, attempts: 1 }, "404"), { ok: false, code: 200, error: "http", attempts: 1 });
+});
+
+test("başarılı yanıt kodları: 404 dönen servis, ayardan sonra erişilebilir; kod değişince yeniden değerlendirilir", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "aa".repeat(32), lang: "tr" });
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "Servisler" })).json;
+  h.siteStatus.set("api.example.com", 404);
+  const a = (await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "api.example.com", intervalMin: 5 }, T("2026-11-19T11:04:00Z"))).json;
+  assert.equal(a.okCodes, null);
+  await tick(h, "2026-11-19T11:05:00Z");
+  let s = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:05:10Z"))).json.sites[0];
+  assert.equal(s.status, "down");
+  assert.equal(s.lastCode, 404, "öneri kartı için son kod görünür");
+
+  assert.equal((await call(h, "PATCH", `/v1/sites/${a.id}`, { okCodes: "200-299 / 404" })).status, 400);
+  const p = (await call(h, "PATCH", `/v1/sites/${a.id}`, { okCodes: "404, 200-299" }, T("2026-11-19T11:06:00Z"))).json;
+  assert.equal(p.okCodes, "200-299, 404");
+  s = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:06:10Z"))).json.sites[0];
+  assert.equal(s.status, "up", "ayar değişince hemen yeniden kontrol edilir");
+  assert.equal(s.lastCode, 200, "başarılı sayılan 404 geçmişe 200 olarak yazılır (eski uygulamalar)");
+  const ups = h.pushes.filter((x) => x.body.aps.alert.title.includes("erişilebilir"));
+  assert.equal(ups.length, 1, "düzelme bildirimi");
+
+  // Gerçek bir hata (500) yine kesinti; yanıt gelmemesi de
+  h.siteStatus.set("api.example.com", 500);
+  for (const t of ["11:10:00", "11:10:30", "11:11:00", "11:11:30", "11:12:00"]) await tick(h, `2026-11-19T${t}Z`);
+  s = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:12:10Z"))).json.sites[0];
+  assert.equal(s.status, "down");
+
+  // Varsayılana dönüş
+  const d = (await call(h, "PATCH", `/v1/sites/${a.id}`, { okCodes: null })).json;
+  assert.equal(d.okCodes, null);
+});
+
+test("herkes için sessize alma: paketteki tüm üyelerde bildirim yok, telefon ayarından bağımsız", async () => {
+  const h = await harness();
+  await call(h, "POST", "/v1/register", { deviceId: DEV, secret: SECRET }, undefined, {});
+  await call(h, "POST", "/v1/register", { deviceId: DEV2, secret: SECRET }, undefined, {});
+  await call(h, "PUT", "/v1/device", { apnsToken: "aa".repeat(32), lang: "tr" });
+  await call(h, "PUT", "/v1/device", { apnsToken: "bb".repeat(32), lang: "tr" }, undefined, AUTH2);
+  const pkg = (await call(h, "POST", "/v1/packages", { name: "Ekip" })).json;
+  await call(h, "POST", "/v1/packages/join", { key: pkg.key }, undefined, AUTH2);
+  const a = (await call(h, "POST", "/v1/sites", { packageId: pkg.id, url: "a.example.com", intervalMin: 5 })).json;
+  const m = (await call(h, "PATCH", `/v1/sites/${a.id}`, { mutedAll: true }, undefined, AUTH2)).json;
+  assert.equal(m.mutedAll, true);
+  assert.equal(m.muted, false, "telefon ayarı ayrı tutulur");
+  assert.equal((await call(h, "GET", "/v1/state")).json.sites[0].mutedAll, true, "diğer üyede de görünür");
+  h.siteStatus.set("a.example.com", 503);
+  await tick(h, "2026-11-19T11:10:00Z");
+  const st = (await call(h, "GET", "/v1/state", undefined, T("2026-11-19T11:10:10Z"))).json;
+  assert.equal(st.sites[0].status, "down", "izleme sürer");
+  assert.equal(h.pushes.length, 0, "kimseye bildirim yok");
+  await call(h, "PATCH", `/v1/sites/${a.id}`, { mutedAll: false });
+  h.siteStatus.set("a.example.com", 200);
+  await tick(h, "2026-11-19T11:15:00Z");
+  assert.equal(h.pushes.length, 2, "açılınca iki üyeye de düzelme bildirimi");
 });

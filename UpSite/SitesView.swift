@@ -69,10 +69,8 @@ struct SitesView: View {
                             MaintenanceBanner(pkg: pkg)
                                 .themedRow()
                         }
-                        // Paket kapalıyken de sorunlu siteler görünür kalır
-                        let list = collapsed ? sorted.filter(\.needsAttention) : sorted
-                        Group {
-                            ForEach(list) { site in
+                        if !collapsed {
+                            ForEach(sorted) { site in
                                 NavigationLink(value: SitesRoute.site(site.id)) { SiteRow(site: site, showBars: false) }
                                     .themedRow()
                                     .swipeActions {
@@ -80,12 +78,14 @@ struct SitesView: View {
                                             Task { await store.delete(site) }
                                         } label: { Label(L.s("action.delete"), systemImage: "trash") }
                                         if site.isMonitored {
+                                            if !site.isMutedAll {
                                             Button {
                                                 Task { await store.setMuted(site, !site.isMuted) }
                                             } label: {
                                                 Label(site.isMuted ? L.s("mute.off") : L.s("mute.on"), systemImage: site.isMuted ? "bell" : "bell.slash")
                                             }
                                             .tint(Theme.paused)
+                                            }
                                             Button {
                                                 Task { await store.update(site, paused: !site.paused) }
                                             } label: {
@@ -96,7 +96,7 @@ struct SitesView: View {
                                         }
                                     }
                             }
-                            if all.isEmpty && !collapsed {
+                            if all.isEmpty {
                                 Button { addTo = AddTarget(packageId: pkg.id) } label: {
                                     Label(L.s("sites.emptyPackage"), systemImage: "plus.circle")
                                         .font(.subheadline)
@@ -277,7 +277,7 @@ struct SiteRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(site.name).font(.body.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
-                    if site.isMuted {
+                    if site.isSilenced {
                         Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(Theme.text3)
                             .accessibilityLabel(L.s("mute.label"))
                     }

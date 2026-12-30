@@ -39,6 +39,24 @@ struct Site: Identifiable, Codable, Hashable {
     /// Kesinti onayı (2.3.1): üst üste başarısız kontrol sayısı (site henüz "erişilemiyor" değil) ve ilkinin zamanı
     var failCount: Int? = nil
     var failSince: Double? = nil
+    /// Başarılı sayılan yanıt kodları ("200-299, 404"); nil = 200–299 (2.4)
+    var okCodes: String? = nil
+    /// Paketteki herkes için sessize alındı (2.4): bu telefonda da sessiz görünür, buradan açılamaz
+    var mutedAll: Bool? = nil
+
+    var isMutedAll: Bool { mutedAll ?? false }
+    /// Bu sitenin bildirimleri bu telefona gelmiyor mu (telefonda ya da herkes için sessize alındı)
+    var isSilenced: Bool { isMuted || isMutedAll }
+
+    /// Akıllı öneri: site 2xx dışı bir yanıt kodu yüzünden erişilemiyor ya da şüpheliyse o kod
+    /// (yanıt hiç gelmediyse nil: zaman aşımı, DNS vb. başarılı sayılamaz).
+    var suggestibleCode: Int? {
+        guard isMonitored, !paused else { return nil }
+        let failing = displayStatus == .down || isSuspect
+        if failing, let c = lastCode, (100...599).contains(c), !OkCodes.accepts(c, okCodes) { return c }
+        if let a = abroad, a.isDown || (a.failCount ?? 0) > 0, let c = a.code, (100...599).contains(c), !OkCodes.accepts(c, okCodes) { return c }
+        return nil
+    }
 
     /// Yanıt vermiyor, kesinti onayı bekleniyor (30 sn'de bir yeniden bakılıyor)
     var isSuspect: Bool { (failCount ?? 0) > 0 && displayStatus != .down && displayStatus != .paused }
@@ -392,4 +410,55 @@ enum Vantage {
         default: return L.s("vantage.abroad")
         }
     }
+}
+
+
+/// Başarılı sayılan yanıt kodları: "200-299, 404" (tek kodlar ve tireli aralıklar, virgülle). Sunucudaki
+/// `normalizeCodes` ile aynı kural; asıl doğrulama sunucuda.
+enum OkCodes {
+    static let defaultText = "200-299"
+
+    private static func ranges(_ spec: String) -> [ClosedRange<Int>]? {
+        let parts = spec.split(whereSeparator: { $0 == "," || $0 == ";" || $0 == " " }).map { String($0) }.filter { !$0.isEmpty }
+        guard !parts.isEmpty, parts.count <= 20 else { return nil }
+        var out: [ClosedRange<Int>] = []
+        for p in parts {
+            let ab = p.replacingOccurrences(of: "–", with: "-").split(separator: "-", omittingEmptySubsequences: false)
+            guard ab.count == 1 || ab.count == 2,
+                  let a = Int(ab[0]), ab[0].count == 3,
+                  let b = ab.count == 2 ? Int(ab[1]) : a, String(b).count == 3,
+                  a >= 100, b <= 599, a <= b else { return nil }
+            out.append(a...b)
+        }
+        return out
+    }
+
+    /// Boş → nil (varsayılan); geçersiz → .failure; aksi halde düzenli yazım.
+    static func normalize(_ raw: String) -> Result<String?, Error> {
+        let t = raw.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty { return .success(nil) }
+        guard let rs = ranges(t) else { return .failure(Invalid()) }
+        var merged: [ClosedRange<Int>] = []
+        for r in rs.sorted(by: { ($0.lowerBound, $0.upperBound) < ($1.lowerBound, $1.upperBound) }) {
+            if let last = merged.last, r.lowerBound <= last.upperBound + 1 {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
+            } else { merged.append(r) }
+        }
+        let text = merged.map { $0.lowerBound == $0.upperBound ? "\($0.lowerBound)" : "\($0.lowerBound)-\($0.upperBound)" }.joined(separator: ", ")
+        return .success(text == defaultText ? nil : text)
+    }
+
+    static func accepts(_ code: Int, _ spec: String?) -> Bool {
+        let rs = spec.flatMap { ranges($0) } ?? [200...299]
+        return rs.contains { $0.contains(code) }
+    }
+
+    /// Mevcut ayara bir kod ekler ("404" → "200-299, 404").
+    static func adding(_ code: Int, to spec: String?) -> String {
+        let base = spec ?? defaultText
+        if case .success(let v) = normalize(base + ", \(code)") { return v ?? defaultText }
+        return base
+    }
+
+    struct Invalid: Error {}
 }

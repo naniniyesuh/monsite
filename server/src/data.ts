@@ -282,6 +282,10 @@ export function siteJson(s: SiteRow, nowMs: number, recent: [number, number][], 
     notifyUp: (prefs?.nu ?? 1) === 1,
     // Bu telefonda sessize alındı (izleme sürer)
     muted: (prefs?.mu ?? 0) === 1,
+    // Paketteki herkes için sessize alındı (2.4); bu telefonda da sessiz görünür
+    mutedAll: (s.muted_all ?? 0) === 1,
+    // Başarılı sayılan yanıt kodları; null = 200–299 (2.4)
+    okCodes: s.ok_codes ?? null,
     paused: s.paused === 1,
     status: s.status,
     statusSince: s.status_since,
