@@ -153,52 +153,57 @@ private struct CertRow: View {
 
     var body: some View {
         let busy = certs.checking.contains(record.host)
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             DaysPill(days: record.daysLeft, threshold: prefs.certThresholdDays, failed: record.notAfter == nil)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(record.host).font(.body.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
-                    PQBadge(pq: record.pq)
-                    if record.recentlyChanged {
-                        Text(L.s("certs.renewed"))
-                            .font(.caption2.weight(.bold)).foregroundStyle(.white)
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(Theme.accentFill, in: Capsule())
+            VStack(alignment: .leading, spacing: 4) {
+                // Adres satırın tüm genişliğini kullanır; gerekirse iki satıra noktalardan bölünür,
+                // yine sığmazsa biraz küçülür, en son ortadan kısaltılır.
+                Text(HostWrap.breakable(record.host))
+                    .font(.body.weight(.semibold)).foregroundStyle(Theme.text)
+                    .lineLimit(2).minimumScaleFactor(0.8).truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(record.host)
+                if hasBadges {
+                    HStack(spacing: 5) {
+                        PQBadge(pq: record.pq)
+                        if record.recentlyChanged { badge(L.s("certs.renewed"), fill: Theme.accentFill) }
+                        if failed { badge(L.s("certs.badge.error"), fill: Theme.down) }
+                        else if untrusted { badge(L.s("certs.untrusted"), fill: Theme.down) }
                     }
                 }
-                Text(line1).font(.footnote).foregroundStyle(record.error != nil && record.notAfter == nil ? Theme.down : Theme.text2).lineLimit(2)
-                if !line2.isEmpty { Text(line2).font(.caption).foregroundStyle(Theme.text3) }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 Task { await certs.check(record.host); certs.scheduleReminders() }
             } label: {
-                if busy { ProgressView() } else { Image(systemName: "arrow.clockwise").font(.body.weight(.semibold)) }
+                if busy { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold)) }
             }
             .buttonStyle(.borderless)
-            .frame(width: 44, height: 44)
+            .frame(width: 32, height: 44)
+            .contentShape(Rectangle())
             .disabled(busy)
             .accessibilityLabel(L.s("certs.refreshOne", record.host))
         }
         .padding(.vertical, 2)
     }
 
-    private var line1: String {
-        if let end = record.notAfter {
-            let date = end.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: L.locale))
-            return [L.s("certs.expires", date), record.issuer].compactMap { $0 }.joined(separator: " · ")
-        }
-        return record.error ?? L.s("certs.notChecked")
-    }
+    private var failed: Bool { record.notAfter == nil && record.checkedAt != .distantPast && record.error != nil }
+    private var untrusted: Bool { record.notAfter != nil && !record.trusted }
+    private var hasBadges: Bool { record.pq != nil || record.recentlyChanged || failed || untrusted }
 
-    private var line2: String {
-        if record.checkedAt == .distantPast { return "" }
-        var parts: [String] = []
-        if !record.trusted && record.notAfter != nil { parts.append(L.s("certs.untrusted")) }
-        if record.recentlyChanged, let prev = record.previousNotAfter {
-            parts.append(L.s("certs.newCert", prev.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: L.locale))))
-        }
-        return parts.joined(separator: " · ")
+    private func badge(_ text: String, fill: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.bold)).foregroundStyle(.white)
+            .lineLimit(1)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(fill, in: Capsule())
+    }
+}
+
+/// Alan adlarının yalnızca noktalardan satır atlaması için noktalardan sonra sıfır genişlikli boşluk ekler.
+enum HostWrap {
+    static func breakable(_ host: String) -> String {
+        host.replacingOccurrences(of: ".", with: ".\u{200B}")
     }
 }
 
